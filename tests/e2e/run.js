@@ -1,0 +1,178 @@
+// Drives the real app in Chrome with a fake camera that shows generated barcodes, using made-up products.
+// Usage: node tests/e2e/run.js [url]
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { extname, join, normalize } from "node:path";
+import { chromium } from "playwright-core";
+import { prepareZXingModule, writeBarcode } from "zxing-wasm/full";
+import { readSheet } from "../../web/js/xlsx.js";
+import { sampleFile } from "../sample.js";
+
+const root = join(import.meta.dirname, "../..");
+const temp = mkdtempSync(join(tmpdir(), "kiem-ke-"));
+const [W, H] = [1280, 960];
+
+async function frame(text) {
+  const luma = Buffer.alloc(W * H, 200);
+  if (text) {
+    const { symbol } = await writeBarcode(text, { format: "EAN13" });
+    const s = Math.floor(600 / symbol.width);
+    const left = Math.floor((W - symbol.width * s) / 2);
+    const middle = Math.floor(symbol.height / 2) * symbol.width;
+    for (let y = 380; y < 580; y++)
+      for (let x = 0; x < symbol.width * s; x++) luma[y * W + left + x] = symbol.data[middle + Math.floor(x / s)] ? 235 : 16;
+  }
+  return Buffer.concat([Buffer.from("FRAME\n"), luma, Buffer.alloc((W * H) / 2, 128)]);
+}
+
+async function makeCamera() {
+  prepareZXingModule({ overrides: { wasmBinary: readFileSync(join(root, "node_modules/zxing-wasm/dist/full/zxing_full.wasm")).buffer } });
+  const parts = [Buffer.from(`YUV4MPEG2 W${W} H${H} F10:1 Ip A1:1 C420jpeg\n`)];
+  // A known barcode, a gap, an unknown barcode, a gap.
+  for (const text of ["2000000000015", null, "2000000000022", null]) {
+    const image = await frame(text);
+    for (let i = 0; i < 20; i++) parts.push(image);
+  }
+  const path = join(temp, "camera.y4m");
+  writeFileSync(path, Buffer.concat(parts));
+  return path;
+}
+
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm", ".png": "image/png", ".webmanifest": "application/manifest+json" };
+const server = createServer((req, res) => {
+  const path = normalize(new URL(req.url, "http://x").pathname);
+  try {
+    const body = readFileSync(join(root, "web", path.endsWith("\\") || path.endsWith("/") ? "index.html" : path));
+    res.writeHead(200, { "content-type": TYPES[extname(path)] ?? "text/html" }).end(body);
+  } catch {
+    res.writeHead(404).end();
+  }
+}).listen(0);
+const url = process.argv[2] ?? `http://localhost:${server.address().port}/`;
+
+const camera = await makeCamera();
+const browser = await chromium.launch({
+  channel: "chrome",
+  args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", `--use-file-for-fake-video-capture=${camera}`],
+});
+const problems = [];
+try {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, acceptDownloads: true });
+  const page = await context.newPage();
+  // Downloads by default; with fakeShare on, acts like an iPhone whose first attempt came too long after the tap.
+  await page.addInitScript(() => {
+    navigator.canShare = () => Boolean(window.fakeShare);
+    navigator.share = async ({ files }) => {
+      window.shares = (window.shares ?? 0) + 1;
+      if (window.shares === 1) throw new DOMException("late", "NotAllowedError");
+      window.shared = await files[0].text();
+    };
+  });
+  page.on("pageerror", (e) => problems.push(e.message));
+  page.on("console", (m) => m.type() === "error" && problems.push(`${m.text()} ${m.location().url}`));
+  page.on("request", (r) => /^https?:/.test(r.url()) && !r.url().startsWith(new URL(url).origin) && problems.push(`external ${r.url()}`));
+  page.on("dialog", (d) => d.accept());
+  const shot = (name) => page.screenshot({ path: join(temp, `${name}.png`) });
+  const dialog = page.locator("#count-dialog");
+  const save = () => dialog.locator(".sheet-foot button").click();
+  const download = async (id) => {
+    const [file] = await Promise.all([page.waitForEvent("download"), page.click(id)]);
+    return readFileSync(await file.path());
+  };
+
+  await page.goto(url);
+  await page.setInputFiles("#welcome-file", { name: "san-pham.xlsx", mimeType: "", buffer: Buffer.from(sampleFile()) });
+  await page.waitForSelector("#counting:not([hidden])");
+
+  // Scan a known product, enter mixed units.
+  await page.click("#camera-start");
+  await dialog.getByRole("heading", { name: "Thuốc Ho Mẫu" }).waitFor({ timeout: 15000 });
+  await dialog.getByLabel("Lô MAU1, Hộp").fill("3");
+  await dialog.getByLabel("Lô MAU1, Viên").fill("5");
+  assert.match(await dialog.locator(".total").textContent(), /149 Viên.*lệch -43/);
+  await shot("form");
+  await save();
+
+  // The unknown barcode asks for a product and is remembered; that product has several lots.
+  await page.locator("#assign-dialog[open]").waitFor({ timeout: 15000 });
+  await page.fill("#assign-search", "siro");
+  await page.locator("#assign-results button").click();
+  await dialog.getByRole("heading", { name: "Siro Mẫu" }).waitFor();
+  await dialog.getByLabel("Lô B, Chai").fill("4");
+  await save();
+  assert.match(await dialog.locator(".error").textContent(), /Chưa nhập lô C/);
+  await dialog.getByLabel("Lô C, Chai").fill("1");
+  await dialog.locator("summary").click();
+  await dialog.getByLabel("Số lô").fill("moi1");
+  await dialog.getByLabel("Hạn sử dụng").fill("1230");
+  await save();
+  assert.match(await dialog.locator(".error").textContent(), /Lô mới chưa được thêm/);
+  await dialog.getByRole("button", { name: "Thêm lô này" }).click();
+  await dialog.getByLabel("Lô moi1, Chai").fill("2");
+  await shot("lots");
+  await save();
+  await dialog.waitFor({ state: "hidden" });
+  await page.click("#camera-stop");
+
+  // Search without accents, then count a second time and add.
+  for (const [qty, before] of [["4", false], ["2", true]]) {
+    await page.fill("#search", "bang dinh do");
+    await page.locator("#results button").first().click();
+    if (before) await dialog.getByRole("button", { name: /Cộng thêm/ }).click();
+    await dialog.getByLabel("Số lượng, Cuộn").fill(qty);
+    await save();
+    await dialog.waitFor({ state: "hidden" });
+  }
+  await shot("count");
+  await page.click("#nav-summary");
+  await page.getByRole("button", { name: "Hết hàng" }).click();
+  await page.getByRole("button", { name: "Chưa đếm (0)" }).waitFor();
+  await page.getByRole("button", { name: /^Lệch/ }).click();
+  await shot("summary");
+
+  // Everything survives closing the app and losing the network.
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.waitForFunction(() => navigator.serviceWorker.controller);
+  await context.setOffline(true);
+  await page.reload();
+  await page.click("#nav-files");
+  await shot("files");
+  const rows = readSheet(await download("#export-button"));
+  assert.deepEqual(rows.slice(1).map((r) => r.filter((v) => v !== "")), [
+    ["P1", "MAU1", 47500, 149],
+    ["P2", "A", 47100, 0, "B", 47200, 4, "C", 47300, 1, "moi1", 47818, 2],
+    ["SP3", 6],
+    ["P7", ...[0, 1, 2, 3, 4, 5].flatMap((i) => [`L${i + 1}`, 47000 + i, 0])],
+  ]);
+
+  // Backup restores counts and assigned barcodes after a new session wiped them.
+  await page.evaluate(() => (window.fakeShare = true));
+  await page.click("#backup-button");
+  await page.getByRole("button", { name: "Gửi hoặc lưu file" }).click();
+  await page.getByText("Mọi thứ đã sao lưu").waitFor();
+  const saved = Buffer.from(await page.evaluate(() => window.shared));
+  await page.setInputFiles("#catalog-file", { name: "moi.xlsx", mimeType: "", buffer: Buffer.from(sampleFile()) });
+  await page.getByText("Đã đếm 0/4").waitFor();
+  await page.click("#nav-files");
+  await page.setInputFiles("#restore-file", { name: "b.json", mimeType: "", buffer: saved });
+  await page.getByRole("button", { name: "Đã đếm (4)" }).waitFor();
+  assert.deepEqual(JSON.parse(saved).aliases, { 2000000000022: "P2" });
+  await page.click("#nav-files");
+  await page.getByRole("button", { name: "Bỏ gán" }).click();
+  await page.locator("#alias-section").waitFor({ state: "hidden" });
+  await page.reload();
+  await page.click("#nav-files");
+  assert.equal(await page.locator("#alias-section").isVisible(), false);
+  await page.getByText("1 thay đổi chưa sao lưu").waitFor();
+  assert.deepEqual(problems, []);
+  console.log("PASS");
+} catch (error) {
+  console.log("FAIL", error.message.slice(0, 1500), problems);
+  process.exitCode = 1;
+} finally {
+  console.log("screenshots:", temp);
+  await browser.close();
+  server.close();
+}

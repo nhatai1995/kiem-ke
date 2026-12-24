@@ -1,0 +1,59 @@
+/** Expiry dates are Excel serial day numbers, so they round-trip to KiotViet unchanged. */
+export interface Lot {
+  name: string;
+  exp: number;
+}
+export interface StockLot extends Lot {
+  stock: number;
+}
+export interface CountedLot extends Lot {
+  qty: number;
+}
+export interface Unit {
+  name: string;
+  factor: number;
+}
+export interface Product {
+  code: string;
+  name: string;
+  /** Every barcode or item code that identifies this product, including its other units. */
+  ids: string[];
+  /** Largest unit first; the last one is the base unit with factor 1. */
+  units: Unit[];
+  stock: number;
+  cost: number;
+  lots: StockLot[];
+}
+export interface Catalog {
+  fileName: string;
+  importedAt: number;
+  products: Product[];
+}
+export interface Count {
+  code: string;
+  at: number;
+  /** Set only for products counted without lots. */
+  qty: number | null;
+  lots: CountedLot[];
+}
+export interface Backup {
+  app: "kiem-ke";
+  version: 1;
+  savedAt: number;
+  catalog: Catalog;
+  counts: Count[];
+  aliases: Record<string, string>;
+}
+export interface LotInput extends Lot {
+  stock: number;
+  isNew: boolean;
+  values: string[];
+}
+export type Mode = "first" | "add" | "replace";
+export interface FormInput {
+  mode: Mode;
+  lots: LotInput[];
+  /** Quantities per unit for a product counted without lots. */
+  plain: string[];
+}
+export type CellValue = string | number;

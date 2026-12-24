@@ -3,42 +3,103 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; media-src 'self' blob:; base-uri 'none'; form-action 'self'">
 <meta name="robots" content="noindex">
-<title>Quét thử mã vạch</title>
-<style>
-  :root { color-scheme: light; }
-  * { box-sizing: border-box; }
-  body { margin: 0 auto; max-width: 560px; padding: 12px 16px 40px; font: 17px/1.45 -apple-system, system-ui, sans-serif; color: #16211d; background: #f4f7f5; }
-  h1 { font-size: 20px; margin: 4px 0 10px; }
-  #view { position: relative; aspect-ratio: 4 / 3; background: #16211d; border-radius: 12px; overflow: hidden; }
-  video { width: 100%; height: 100%; object-fit: cover; display: block; }
-  #frame { position: absolute; inset: 25% 8%; border: 3px solid #fff; border-radius: 10px; pointer-events: none; }
-  #view.hit #frame { border-color: #2fd07f; background: #2fd07f44; }
-  .row { display: flex; gap: 8px; margin: 12px 0; }
-  button { flex: 1; min-height: 50px; border: 1px solid #9db0a7; border-radius: 10px; background: #fff; color: inherit; font: inherit; font-weight: 600; }
-  button.primary { background: #0b6b45; border-color: #0b6b45; color: #fff; }
-  button[aria-pressed="true"] { background: #d6eee2; border-color: #0b6b45; }
-  [hidden] { display: none !important; }
-  #last { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-  #status { min-height: 1.45em; margin: 0; }
-  #status.error { color: #a61b1b; }
-  ol { padding-left: 28px; }
-  li { padding: 6px 0; border-bottom: 1px solid #d8e0dc; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-</style>
+<meta name="theme-color" content="#f4f7f5">
+<meta name="apple-mobile-web-app-title" content="Kiểm kê">
+<title>Kiểm kê</title>
+<link rel="icon" href="icon-180.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
-<h1>Quét thử mã vạch</h1>
-<div id="view"><video id="video" playsinline muted></video><div id="frame"></div></div>
-<div class="row">
-  <button id="start" class="primary">Bật camera</button>
-  <button id="zoom" aria-pressed="false" hidden>Phóng 2x</button>
-  <button id="torch" aria-pressed="false" hidden>Đèn</button>
-</div>
-<p id="status" role="status">Bấm "Bật camera" rồi chọn Cho phép.</p>
-<div id="last" aria-live="polite"></div>
-<div id="summary"></div>
-<ol id="list" reversed></ol>
+<main>
+  <section id="tab-count">
+    <div id="welcome" hidden>
+      <h1>Kiểm kê kho</h1>
+      <div id="install-note" class="notice" hidden>
+        <strong>Cài app trước khi nạp file</strong>
+        <p>Trong Safari, bấm nút Chia sẻ, chọn "Thêm vào MH chính", rồi mở app từ màn hình chính. Dữ liệu trong Safari không chuyển sang app được.</p>
+      </div>
+      <p>Chọn file danh sách sản phẩm xuất từ KiotViet (.xlsx). File chỉ được lưu trên điện thoại này.</p>
+      <label class="button primary">Chọn file sản phẩm<input id="welcome-file" type="file" accept=".xlsx"></label>
+    </div>
+    <div id="counting" hidden>
+      <p id="progress-text"></p>
+      <progress id="progress" aria-labelledby="progress-text"></progress>
+      <div id="backup-reminder" class="notice" hidden>Đã đếm nhiều mà chưa sao lưu. <button id="backup-reminder-button" type="button" class="small">Sao lưu ngay</button></div>
+      <div class="search">
+        <input id="search" type="search" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search" placeholder="Tìm tên hoặc mã sản phẩm" aria-label="Tìm tên hoặc mã sản phẩm">
+        <button id="search-clear" type="button" class="small" hidden>Xóa</button>
+      </div>
+      <div id="camera">
+        <div id="view"><video id="video" playsinline muted></video><div id="frame"></div></div>
+        <button id="camera-start" type="button" class="primary">Quét mã vạch</button>
+        <div class="camera-tools">
+          <button id="zoom" type="button" aria-pressed="false" hidden>Phóng 2x</button>
+          <button id="torch" type="button" aria-pressed="false" hidden>Đèn</button>
+          <button id="camera-stop" type="button">Tắt camera</button>
+        </div>
+      </div>
+      <h2 id="results-title"></h2>
+      <ul id="results" class="list"></ul>
+    </div>
+  </section>
+
+  <section id="tab-summary" hidden>
+    <h1>Tổng kết</h1>
+    <dl id="stats"></dl>
+    <div id="list-tabs" class="segments"></div>
+    <ul id="summary-list" class="list"></ul>
+  </section>
+
+  <section id="tab-files" hidden>
+    <h1>File dữ liệu</h1>
+    <h2>Kết quả kiểm kho</h2>
+    <p>Xuất file rồi nhập vào phiếu kiểm kho trên KiotViet. Xem kỹ phiếu trước khi bấm Hoàn thành.</p>
+    <button id="export-button" type="button" class="primary">Xuất file KiotViet</button>
+    <h2>Sao lưu</h2>
+    <p id="backup-info"></p>
+    <div class="stack">
+      <button id="backup-button" type="button">Sao lưu</button>
+      <label class="button">Khôi phục từ bản sao lưu<input id="restore-file" type="file" accept=".json,application/json"></label>
+    </div>
+    <div id="alias-section" hidden>
+      <h2>Mã vạch đã gán</h2>
+      <ul id="alias-list" class="list"></ul>
+    </div>
+    <h2>Danh sách sản phẩm</h2>
+    <p id="catalog-info"></p>
+    <label class="button">Nạp file mới, bắt đầu đợt kiểm mới<input id="catalog-file" type="file" accept=".xlsx"></label>
+  </section>
+</main>
+
+<nav>
+  <button id="nav-count" type="button" aria-current="page">Đếm</button>
+  <button id="nav-summary" type="button">Tổng kết</button>
+  <button id="nav-files" type="button">File</button>
+</nav>
+
+<dialog id="count-dialog" aria-label="Đếm sản phẩm"></dialog>
+<dialog id="assign-dialog" aria-labelledby="assign-title">
+  <header class="sheet-head">
+    <div><h2 id="assign-title">Mã chưa có trong danh sách</h2><p id="assign-code" class="muted"></p></div>
+    <button id="assign-close" type="button" class="icon" aria-label="Đóng">✕</button>
+  </header>
+  <p>Tìm sản phẩm để gán mã này. Lần sau chỉ cần quét. Mã gán chỉ lưu trong app, không đổi trên KiotViet.</p>
+  <input id="assign-search" type="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Tìm tên sản phẩm" aria-label="Tìm tên sản phẩm">
+  <ul id="assign-results" class="list"></ul>
+</dialog>
+<dialog id="share-dialog" aria-labelledby="share-title">
+  <h2 id="share-title">File đã sẵn sàng</h2>
+  <form method="dialog" class="stack">
+    <button value="share" class="primary">Gửi hoặc lưu file</button>
+    <button value="">Hủy</button>
+  </form>
+</dialog>
+<div id="toast" role="status" hidden></div>
 <script src="vendor/zxing-reader.js"></script>
-<script src="scan-test.js"></script>
+<script type="module" src="js/app.js"></script>
 </body>
 </html>
