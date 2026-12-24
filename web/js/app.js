@@ -239,8 +239,10 @@ async function importCatalog(file) {
   const parsed = parseCatalog(readSheet(new Uint8Array(await file.arrayBuffer())));
   if (state.counts.size && !confirm(`Nạp file mới sẽ XÓA ${state.counts.size} sản phẩm đã đếm và bắt đầu đợt kiểm mới. Tiếp tục?`)) return;
   const catalog = { fileName: file.name, importedAt: Date.now(), products: parsed };
-  await store.replaceCatalog(catalog);
-  Object.assign(state, { catalog, counts: new Map(), sinceBackup: 0 });
+  // Counts are gone, but some of the kept barcodes may not be in any backup yet.
+  const sinceBackup = Math.min(state.sinceBackup, Object.keys(state.aliases).length);
+  await store.replaceCatalog(catalog, sinceBackup);
+  Object.assign(state, { catalog, counts: new Map(), sinceBackup });
   index = buildIndex(parsed);
   void navigator.storage?.persist?.();
   render();

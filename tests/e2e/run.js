@@ -83,6 +83,8 @@ try {
   };
 
   await page.goto(url);
+  // The file input only works once the app has loaded its saved data.
+  await page.waitForSelector("#welcome:not([hidden])");
   await page.setInputFiles("#welcome-file", { name: "san-pham.xlsx", mimeType: "", buffer: Buffer.from(sampleFile()) });
   await page.waitForSelector("#counting:not([hidden])");
 
@@ -156,16 +158,26 @@ try {
   await page.setInputFiles("#catalog-file", { name: "moi.xlsx", mimeType: "", buffer: Buffer.from(sampleFile()) });
   await page.getByText("Đã đếm 0/4").waitFor();
   await page.click("#nav-files");
+  await page.getByText("Mọi thứ đã sao lưu").waitFor({ timeout: 5000 });
   await page.setInputFiles("#restore-file", { name: "b.json", mimeType: "", buffer: saved });
   await page.getByRole("button", { name: "Đã đếm (4)" }).waitFor();
   assert.deepEqual(JSON.parse(saved).aliases, { 2000000000022: "P2" });
+
+  // Assigned barcodes outlive a new product file, so the reminder must too.
+  await page.click("#nav-count");
+  await page.locator("#results button").first().click();
+  await dialog.getByRole("button", { name: "Xóa kết quả đếm" }).click();
+  await dialog.waitFor({ state: "hidden" });
+  await page.setInputFiles("#catalog-file", { name: "moi.xlsx", mimeType: "", buffer: Buffer.from(sampleFile()) });
+  await page.getByText("Đã đếm 0/4").waitFor();
   await page.click("#nav-files");
+  await page.getByText("1 thay đổi chưa sao lưu").waitFor({ timeout: 5000 });
   await page.getByRole("button", { name: "Bỏ gán" }).click();
   await page.locator("#alias-section").waitFor({ state: "hidden" });
   await page.reload();
   await page.click("#nav-files");
   assert.equal(await page.locator("#alias-section").isVisible(), false);
-  await page.getByText("1 thay đổi chưa sao lưu").waitFor();
+  await page.getByText("2 thay đổi chưa sao lưu").waitFor();
   assert.deepEqual(problems, []);
   console.log("PASS");
 } catch (error) {
