@@ -14,6 +14,10 @@ const FORMATS = ["EAN13", "EAN8", "UPCA", "UPCE", "Code128", "Code39"];
 const REPEAT_GAP_MS = 1500;
 const FRAME_GAP_MS = 40;
 const MAX_SCAN_WIDTH = 1280;
+const STALL_MS = 1500;
+// Extra time for a camera that was just opened to send its first picture.
+const OPENING_MS = 1500;
+const MAX_RESTARTS = 3;
 
 const zxing = /** @type {{ ZXingWASM: ZXing }} */ (/** @type {unknown} */ (window)).ZXingWASM;
 zxing.prepareZXingModule({
@@ -23,6 +27,9 @@ zxing.prepareZXingModule({
 });
 
 const video = /** @type {HTMLVideoElement} */ ($("video"));
+// The picture is drawn here because iPhones can show the video element itself letterboxed.
+const preview = /** @type {HTMLCanvasElement} */ ($("preview"));
+const previewCtx = /** @type {CanvasRenderingContext2D} */ (preview.getContext("2d"));
 const canvas = document.createElement("canvas");
 const ctx = /** @type {CanvasRenderingContext2D} */ (canvas.getContext("2d", { willReadFrequently: true }));
 
@@ -35,6 +42,12 @@ let isPaused = false;
 let candidate = "";
 let current = "";
 let lastSeenAt = 0;
+let lastFrameAt = 0;
+/** Whether this browser has ever reported a frame; without that, silence proves nothing. */
+let hasFrameReports = false;
+let restarts = 0;
+/** Zoom and light choices, kept when the camera restarts. */
+const isOnById = new Map();
 /** @type {(code: string) => void} */
 let onScan = () => {};
 
@@ -69,16 +82,56 @@ function handle(text, now) {
   onScan(text);
 }
 
-async function readFrame() {
-  // Decode exactly what the preview shows (object-fit: cover).
+/** Draws the middle of the camera picture so that it fills the box. @param {CanvasRenderingContext2D} target @param {number} maxWidth */
+function drawFrame(target, maxWidth) {
   const { videoWidth: vw, videoHeight: vh } = video;
-  const boxRatio = video.clientWidth / Math.max(1, video.clientHeight);
+  const boxRatio = preview.clientWidth / Math.max(1, preview.clientHeight);
   const sw = Math.min(vw, vh * boxRatio);
   const sh = Math.min(vh, vw / boxRatio);
-  const scale = Math.min(1, MAX_SCAN_WIDTH / sw);
-  canvas.width = Math.round(sw * scale);
-  canvas.height = Math.round(sh * scale);
-  ctx.drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, canvas.width, canvas.height);
+  const width = Math.round(Math.min(sw, maxWidth));
+  const height = Math.round(width / boxRatio);
+  if (target.canvas.width !== width) target.canvas.width = width;
+  if (target.canvas.height !== height) target.canvas.height = height;
+  target.drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, width, height);
+}
+
+const isOnScreen = () => !isPaused && !document.hidden && preview.clientHeight > 0;
+const canDraw = () => isOnScreen() && video.videoWidth > 0;
+
+/** @param {MediaStreamTrack} mine */
+function showFrames(mine) {
+  if (track !== mine) return;
+  if (canDraw()) drawFrame(previewCtx, preview.clientWidth * Math.min(2, devicePixelRatio));
+  requestAnimationFrame(() => showFrames(mine));
+}
+
+/** Notes when each new camera picture arrives, to notice a frozen camera. @param {MediaStreamTrack} mine */
+function watchFrames(mine) {
+  video.requestVideoFrameCallback?.(() => {
+    if (track !== mine) return;
+    hasFrameReports = true;
+    lastFrameAt = performance.now();
+    watchFrames(mine);
+  });
+}
+
+function isStalled() {
+  if (!isOnScreen()) {
+    lastFrameAt = performance.now();
+    return false;
+  }
+  return hasFrameReports && restarts < MAX_RESTARTS && performance.now() - lastFrameAt > STALL_MS;
+}
+
+function restart() {
+  restarts++;
+  release();
+  void start();
+  if (restarts === MAX_RESTARTS) toast("Nếu camera vẫn đứng, bấm Tắt camera rồi quét lại.");
+}
+
+async function readFrame() {
+  drawFrame(ctx, MAX_SCAN_WIDTH);
   const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
   const results = await zxing.readBarcodes(image, { formats: FORMATS, maxNumberOfSymbols: 1, tryHarder: true });
   return results.find((r) => r.isValid && r.text)?.text;
@@ -92,8 +145,12 @@ async function loop(mine) {
     if (!document.hidden && isWanted) void start();
     return;
   }
+  if (isStalled()) {
+    restart();
+    return;
+  }
   try {
-    if (!isPaused && !document.hidden && video.videoWidth && video.clientHeight) {
+    if (canDraw()) {
       const text = await readFrame();
       if (!isPaused) handle(text, performance.now());
     }
@@ -109,11 +166,13 @@ function release() {
   track?.stop();
   track = null;
   video.srcObject = null;
-  $("camera").classList.remove("on");
 }
 
 function stop() {
   isWanted = false;
+  restarts = 0;
+  isOnById.clear();
+  $("camera").classList.remove("on");
   release();
 }
 
@@ -122,37 +181,51 @@ function bindToggle(id, constraint) {
   const button = $(id);
   button.hidden = false;
   button.setAttribute("aria-pressed", "false");
-  button.onclick = async () => {
-    const isOn = button.getAttribute("aria-pressed") !== "true";
+  const set = async (/** @type {boolean} */ isOn) => {
     try {
       await track?.applyConstraints(/** @type {MediaTrackConstraints} */ ({ advanced: [constraint(isOn)] }));
       button.setAttribute("aria-pressed", String(isOn));
+      isOnById.set(id, isOn);
     } catch (error) {
       toast(`Không đổi được: ${messageOf(error)}`);
     }
   };
+  button.onclick = () => void set(button.getAttribute("aria-pressed") !== "true");
+  if (isOnById.get(id)) void set(true);
 }
 
 let isStarting = false;
 async function start() {
+  isWanted = true;
+  // Shown from the start so that "Tắt camera" works even if opening hangs.
+  $("camera").classList.add("on");
   if (isStarting || track) return;
   isStarting = true;
-  isWanted = true;
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
       video: { facingMode: "environment", width: { ideal: 1920 }, height: { ideal: 1080 } },
     });
     const [mine] = stream.getVideoTracks();
+    if (!isWanted) {
+      mine.stop();
+      return;
+    }
     track = mine;
     video.srcObject = stream;
-    await video.play();
-    $("camera").classList.add("on");
+    // Not awaited: on a frozen camera it may never settle.
+    video.play().catch((error) => {
+      if (track === mine && error.name !== "AbortError") toast(`Camera chưa chạy: ${messageOf(error)}`);
+    });
     const caps = /** @type {{ zoom?: { max: number }, torch?: boolean }} */ (mine.getCapabilities?.() ?? {});
     if ((caps.zoom?.max ?? 0) >= 2) bindToggle("zoom", (isOn) => ({ zoom: isOn ? 2 : 1 }));
     if (caps.torch) bindToggle("torch", (isOn) => ({ torch: isOn }));
+    lastFrameAt = performance.now() + OPENING_MS;
+    watchFrames(mine);
+    showFrames(mine);
     void loop(mine);
   } catch (error) {
+    if (!isWanted) return;
     stop();
     const isBlocked = error instanceof DOMException && error.name === "NotAllowedError";
     alert(isBlocked ? "Camera đang bị chặn. Mở lại app và chọn Cho phép khi được hỏi." : `Không mở được camera: ${messageOf(error)}`);
@@ -171,14 +244,9 @@ export function setupScanner(callback) {
     void start();
   };
   $("camera-stop").onclick = stop;
-  // iOS keeps the old frame shape when the phone turns, leaving black bars; re-attaching the layout fixes it.
-  video.addEventListener("resize", () => {
-    video.style.display = "none";
-    void video.offsetHeight;
-    video.style.display = "";
-  });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden || !isWanted) return;
+    lastFrameAt = performance.now();
     void audio?.resume();
     if (track?.readyState === "live") void video.play().catch(() => {});
     else if (!track) void start();
@@ -190,4 +258,8 @@ export function setPaused(value) {
   isPaused = value;
   // The box just counted is usually still in view; do not read it again straight away.
   lastSeenAt = performance.now();
+  lastFrameAt = lastSeenAt;
+  restarts = 0;
+  // iOS may pause the video while a form covers it.
+  if (!value && track) void video.play().catch(() => {});
 }
