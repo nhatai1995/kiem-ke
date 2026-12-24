@@ -1,0 +1,9 @@
+# Dữ liệu nhà thuốc: kho này công khai, không bao giờ đưa lên
+*.xls*
+*.csv
+*.json.bak
+~$*
+.env*
+.claude/
+node_modules/
+docs/
