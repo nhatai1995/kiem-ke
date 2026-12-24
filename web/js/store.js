@@ -93,12 +93,12 @@ export const setAlias = (id, code, sinceBackup) =>
 
 export const markBackedUp = () => write((store) => store("meta").put(0, "sinceBackup"));
 
-/** Starts a new session: replaces the catalog and clears counts, but keeps assigned barcodes. @param {Catalog} catalog */
-export const replaceCatalog = (catalog) =>
+/** Starts a new session: replaces the catalog and clears counts, but keeps assigned barcodes. @param {Catalog} catalog @param {number} sinceBackup */
+export const replaceCatalog = (catalog, sinceBackup) =>
   write((store) => {
     store("counts").clear();
     store("meta").put(catalog, "catalog");
-    store("meta").put(0, "sinceBackup");
+    store("meta").put(sinceBackup, "sinceBackup");
   });
 
 /** @param {Backup} backup */
