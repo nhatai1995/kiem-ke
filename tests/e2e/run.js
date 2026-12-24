@@ -91,11 +91,32 @@ try {
   // Scan a known product, enter mixed units.
   await page.click("#camera-start");
   await dialog.getByRole("heading", { name: "Thuốc Ho Mẫu" }).waitFor({ timeout: 15000 });
+  // An iPhone can freeze the picture while the form covers it; only a new camera stream brings it back.
+  await page.evaluate(() => {
+    const video = document.getElementById("video");
+    const frozen = video.srcObject;
+    const play = video.play.bind(video);
+    video.play = async () => (video.srcObject === frozen ? undefined : play());
+    video.pause();
+  });
   await dialog.getByLabel("Lô MAU1, Hộp").fill("3");
   await dialog.getByLabel("Lô MAU1, Viên").fill("5");
   assert.match(await dialog.locator(".total").textContent(), /149 Viên.*lệch -43/);
   await shot("form");
   await save();
+
+  // The saved count is on screen, and the picture fills the whole camera box.
+  await page.getByText("Đã đếm 1/4").waitFor();
+  await page.waitForTimeout(3000);
+  await shot("camera");
+  const preview = await page.evaluate(() => {
+    const canvas = document.getElementById("preview");
+    const view = document.getElementById("view");
+    const pixels = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+    const isFilled = [0, canvas.width - 1].every((x) => pixels[(Math.floor(canvas.height / 2) * canvas.width + x) * 4 + 3] === 255);
+    return { isFilled, isFullSize: canvas.clientWidth === view.clientWidth && canvas.clientHeight === view.clientHeight };
+  });
+  assert.deepEqual(preview, { isFilled: true, isFullSize: true });
 
   // The unknown barcode asks for a product and is remembered; that product has several lots.
   await page.locator("#assign-dialog[open]").waitFor({ timeout: 15000 });
