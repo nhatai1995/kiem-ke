@@ -92,12 +92,16 @@ try {
   await page.click("#camera-start");
   await dialog.getByRole("heading", { name: "Thuốc Ho Mẫu" }).waitFor({ timeout: 15000 });
   // An iPhone can freeze the picture while the form covers it; only a new camera stream brings it back.
+  // The first new stream here never sends a picture, so the app has to try again.
   await page.evaluate(() => {
     const video = document.getElementById("video");
     const frozen = video.srcObject;
     const play = video.play.bind(video);
     video.play = async () => (video.srcObject === frozen ? undefined : play());
     video.pause();
+    const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    window.opened = 0;
+    navigator.mediaDevices.getUserMedia = async (o) => (++window.opened === 1 ? document.createElement("canvas").captureStream(0) : open(o));
   });
   await dialog.getByLabel("Lô MAU1, Hộp").fill("3");
   await dialog.getByLabel("Lô MAU1, Viên").fill("5");
@@ -113,7 +117,7 @@ try {
     const canvas = document.getElementById("preview");
     const view = document.getElementById("view");
     const pixels = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
-    const isFilled = [0, canvas.width - 1].every((x) => pixels[(Math.floor(canvas.height / 2) * canvas.width + x) * 4 + 3] === 255);
+    const isFilled = [0, canvas.width - 1].every((x) => pixels[(Math.floor(canvas.height / 2) * canvas.width + x) * 4] > 100);
     return { isFilled, isFullSize: canvas.clientWidth === view.clientWidth && canvas.clientHeight === view.clientHeight };
   });
   assert.deepEqual(preview, { isFilled: true, isFullSize: true });
@@ -137,7 +141,25 @@ try {
   await shot("lots");
   await save();
   await dialog.waitFor({ state: "hidden" });
+  assert.ok((await page.evaluate(() => window.opened)) >= 2);
   await page.click("#camera-stop");
+
+  // Stopping while the camera is still opening must not leave it running.
+  await page.evaluate(() => {
+    const open = navigator.mediaDevices.getUserMedia;
+    navigator.mediaDevices.getUserMedia = async (o) => {
+      const stream = await open(o);
+      await new Promise((resolve) => (window.finishOpening = resolve));
+      window.lateTrack = stream.getVideoTracks()[0];
+      return stream;
+    };
+  });
+  await page.click("#camera-start");
+  await page.waitForFunction(() => window.finishOpening);
+  await page.click("#camera-stop");
+  await page.evaluate(() => window.finishOpening());
+  await page.waitForFunction(() => window.lateTrack?.readyState === "ended", null, { timeout: 5000 });
+  assert.equal(await page.locator("#camera-start").isVisible(), true);
 
   // Search without accents, then count a second time and add.
   for (const [qty, before] of [["4", false], ["2", true]]) {

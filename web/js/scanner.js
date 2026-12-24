@@ -15,6 +15,8 @@ const REPEAT_GAP_MS = 1500;
 const FRAME_GAP_MS = 40;
 const MAX_SCAN_WIDTH = 1280;
 const STALL_MS = 1500;
+// Extra time for a camera that was just opened to send its first picture.
+const OPENING_MS = 1500;
 const MAX_RESTARTS = 3;
 
 const zxing = /** @type {{ ZXingWASM: ZXing }} */ (/** @type {unknown} */ (window)).ZXingWASM;
@@ -41,6 +43,8 @@ let candidate = "";
 let current = "";
 let lastSeenAt = 0;
 let lastFrameAt = 0;
+/** Whether this browser has ever reported a frame; without that, silence proves nothing. */
+let hasFrameReports = false;
 let restarts = 0;
 /** Zoom and light choices, kept when the camera restarts. */
 const isOnById = new Map();
@@ -91,7 +95,8 @@ function drawFrame(target, maxWidth) {
   target.drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, width, height);
 }
 
-const canDraw = () => !isPaused && !document.hidden && video.videoWidth > 0 && preview.clientHeight > 0;
+const isOnScreen = () => !isPaused && !document.hidden && preview.clientHeight > 0;
+const canDraw = () => isOnScreen() && video.videoWidth > 0;
 
 /** @param {MediaStreamTrack} mine */
 function showFrames(mine) {
@@ -104,18 +109,18 @@ function showFrames(mine) {
 function watchFrames(mine) {
   video.requestVideoFrameCallback?.(() => {
     if (track !== mine) return;
+    hasFrameReports = true;
     lastFrameAt = performance.now();
     watchFrames(mine);
   });
 }
 
 function isStalled() {
-  // Only judge while the picture is on screen, and only if this browser has reported a frame at all.
-  if (!canDraw() || !lastFrameAt) {
-    if (lastFrameAt) lastFrameAt = performance.now();
+  if (!isOnScreen()) {
+    lastFrameAt = performance.now();
     return false;
   }
-  return restarts < MAX_RESTARTS && performance.now() - lastFrameAt > STALL_MS;
+  return hasFrameReports && restarts < MAX_RESTARTS && performance.now() - lastFrameAt > STALL_MS;
 }
 
 function restart() {
@@ -161,13 +166,13 @@ function release() {
   track?.stop();
   track = null;
   video.srcObject = null;
-  $("camera").classList.remove("on");
 }
 
 function stop() {
   isWanted = false;
   restarts = 0;
   isOnById.clear();
+  $("camera").classList.remove("on");
   release();
 }
 
@@ -191,27 +196,36 @@ function bindToggle(id, constraint) {
 
 let isStarting = false;
 async function start() {
+  isWanted = true;
+  // Shown from the start so that "Tắt camera" works even if opening hangs.
+  $("camera").classList.add("on");
   if (isStarting || track) return;
   isStarting = true;
-  isWanted = true;
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
       video: { facingMode: "environment", width: { ideal: 1920 }, height: { ideal: 1080 } },
     });
     const [mine] = stream.getVideoTracks();
+    if (!isWanted) {
+      mine.stop();
+      return;
+    }
     track = mine;
     video.srcObject = stream;
-    await video.play();
-    $("camera").classList.add("on");
+    // Not awaited: on a frozen camera it may never settle.
+    video.play().catch((error) => {
+      if (track === mine && error.name !== "AbortError") toast(`Camera chưa chạy: ${messageOf(error)}`);
+    });
     const caps = /** @type {{ zoom?: { max: number }, torch?: boolean }} */ (mine.getCapabilities?.() ?? {});
     if ((caps.zoom?.max ?? 0) >= 2) bindToggle("zoom", (isOn) => ({ zoom: isOn ? 2 : 1 }));
     if (caps.torch) bindToggle("torch", (isOn) => ({ torch: isOn }));
-    lastFrameAt = 0;
+    lastFrameAt = performance.now() + OPENING_MS;
     watchFrames(mine);
     showFrames(mine);
     void loop(mine);
   } catch (error) {
+    if (!isWanted) return;
     stop();
     const isBlocked = error instanceof DOMException && error.name === "NotAllowedError";
     alert(isBlocked ? "Camera đang bị chặn. Mở lại app và chọn Cho phép khi được hỏi." : `Không mở được camera: ${messageOf(error)}`);
@@ -232,7 +246,7 @@ export function setupScanner(callback) {
   $("camera-stop").onclick = stop;
   document.addEventListener("visibilitychange", () => {
     if (document.hidden || !isWanted) return;
-    if (lastFrameAt) lastFrameAt = performance.now();
+    lastFrameAt = performance.now();
     void audio?.resume();
     if (track?.readyState === "live") void video.play().catch(() => {});
     else if (!track) void start();
@@ -244,7 +258,7 @@ export function setPaused(value) {
   isPaused = value;
   // The box just counted is usually still in view; do not read it again straight away.
   lastSeenAt = performance.now();
-  if (lastFrameAt) lastFrameAt = lastSeenAt;
+  lastFrameAt = lastSeenAt;
   restarts = 0;
   // iOS may pause the video while a form covers it.
   if (!value && track) void video.play().catch(() => {});
