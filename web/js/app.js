@@ -68,9 +68,11 @@ function openProduct(product) {
     },
   });
 }
-$dialog("count-dialog").addEventListener("close", () => setPaused(false));
 
 const assignDialog = $dialog("assign-dialog");
+/** Runs the camera only while the count tab is in front. */
+const syncCamera = () => setPaused(document.querySelector("#tab-count[hidden], dialog[open]") !== null);
+$dialog("count-dialog").addEventListener("close", syncCamera);
 let unknownId = "";
 
 /** @param {string} id */
@@ -102,8 +104,8 @@ async function unassign(id, name) {
   delete state.aliases[id];
   render();
 }
-// "close" fires late; stay paused when the count form has already taken over.
-assignDialog.addEventListener("close", () => setPaused($dialog("count-dialog").open));
+// "close" fires late, when the count form may already have taken over.
+assignDialog.addEventListener("close", syncCamera);
 $("assign-close").onclick = () => assignDialog.close();
 $input("assign-search").oninput = () => {
   const found = index.search($input("assign-search").value, SEARCH_LIMIT);
@@ -194,7 +196,7 @@ function showTab(name) {
     $(`tab-${id}`).hidden = id !== name;
     $(`nav-${id}`).setAttribute("aria-current", id === name ? "page" : "false");
   }
-  setPaused(name !== "count");
+  syncCamera();
   scrollTo(0, 0);
 }
 

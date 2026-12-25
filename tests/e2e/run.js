@@ -61,6 +61,7 @@ const problems = [];
 try {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, acceptDownloads: true });
   const page = await context.newPage();
+  page.setDefaultTimeout(15000);
   // Downloads by default; with fakeShare on, acts like an iPhone whose first attempt came too long after the tap.
   await page.addInitScript(() => {
     window.tracks = [];
@@ -119,6 +120,7 @@ try {
     return width > 0 && height > 0;
   });
   await page.waitForTimeout(300);
+  assert.equal(await page.evaluate(() => window.opened), 2);
   await shot("camera");
   const preview = await page.evaluate(() => {
     const canvas = document.getElementById("preview");
@@ -148,7 +150,18 @@ try {
   await shot("lots");
   await save();
   await dialog.waitFor({ state: "hidden" });
-  assert.ok((await page.evaluate(() => window.opened)) >= 2);
+
+  // Counting from the summary tab must not reopen the camera behind it.
+  await page.click("#nav-summary");
+  const opened = await page.evaluate(() => window.opened);
+  await page.getByRole("button", { name: /^Đã đếm/ }).click();
+  await page.locator("#tab-summary .item").first().click();
+  await dialog.getByRole("button", { name: "Đóng" }).click();
+  await dialog.waitFor({ state: "hidden" });
+  await page.waitForTimeout(500);
+  assert.equal(await page.evaluate(() => window.opened), opened);
+  await page.getByRole("button", { name: /^Chưa đếm/ }).click();
+  await page.click("#nav-count");
   await page.click("#camera-stop");
 
   // Stopping while the camera is still opening must not leave it running.
