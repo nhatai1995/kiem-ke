@@ -12,7 +12,10 @@ import { $, messageOf, toast } from "./dom.js";
 // 1D codes only: medicine boxes also carry QR codes that are web links.
 const FORMATS = ["EAN13", "EAN8", "UPCA", "UPCE", "Code128", "Code39"];
 const REPEAT_GAP_MS = 1500;
-const FRAME_GAP_MS = 40;
+// Reading and drawing less often keeps the phone cooler.
+const READ_GAP_MS = 100;
+const DRAW_GAP_MS = 30;
+const IDLE_MS = 30000;
 const MAX_SCAN_WIDTH = 1280;
 const STALL_MS = 1500;
 // Extra time for a camera that was just opened to send its first picture.
@@ -43,6 +46,7 @@ let candidate = "";
 let current = "";
 let lastSeenAt = 0;
 let lastFrameAt = 0;
+let lastUsedAt = 0;
 /** Whether this browser has ever reported a frame; without that, silence proves nothing. */
 let hasFrameReports = false;
 let restarts = 0;
@@ -98,11 +102,14 @@ function drawFrame(target, maxWidth) {
 const isOnScreen = () => !isPaused && !document.hidden && preview.clientHeight > 0;
 const canDraw = () => isOnScreen() && video.videoWidth > 0;
 
-/** @param {MediaStreamTrack} mine */
-function showFrames(mine) {
-  if (track !== mine) return;
-  if (canDraw()) drawFrame(previewCtx, preview.clientWidth * Math.min(2, devicePixelRatio));
-  requestAnimationFrame(() => showFrames(mine));
+/** @param {MediaStreamTrack} mine @param {number} drawnAt */
+function showFrames(mine, drawnAt) {
+  requestAnimationFrame((now) => {
+    if (track !== mine) return;
+    const isDue = now - drawnAt >= DRAW_GAP_MS && canDraw();
+    if (isDue) drawFrame(previewCtx, preview.clientWidth * Math.min(2, devicePixelRatio));
+    showFrames(mine, isDue ? now : drawnAt);
+  });
 }
 
 /** Notes when each new camera picture arrives, to notice a frozen camera. @param {MediaStreamTrack} mine */
@@ -145,6 +152,11 @@ async function loop(mine) {
     if (!document.hidden && isWanted) void start();
     return;
   }
+  if (performance.now() - lastUsedAt > IDLE_MS) {
+    stop();
+    toast("Đã tắt camera cho đỡ nóng máy. Bấm Quét mã vạch để mở lại.");
+    return;
+  }
   if (isStalled()) {
     restart();
     return;
@@ -152,20 +164,25 @@ async function loop(mine) {
   try {
     if (canDraw()) {
       const text = await readFrame();
-      if (!isPaused) handle(text, performance.now());
+      if (track === mine) handle(text, performance.now());
+    } else {
+      // No picture yet, so the box just counted may still be in view.
+      lastSeenAt = performance.now();
     }
   } catch (error) {
     stop();
     toast(`Lỗi bộ quét: ${messageOf(error)}`);
     return;
   }
-  setTimeout(() => void loop(mine), FRAME_GAP_MS);
+  setTimeout(() => void loop(mine), READ_GAP_MS);
 }
 
 function release() {
   track?.stop();
   track = null;
   video.srcObject = null;
+  // Clears the last picture so that it is not mistaken for a frozen camera.
+  preview.width = 0;
 }
 
 function stop() {
@@ -190,7 +207,10 @@ function bindToggle(id, constraint) {
       toast(`Không đổi được: ${messageOf(error)}`);
     }
   };
-  button.onclick = () => void set(button.getAttribute("aria-pressed") !== "true");
+  button.onclick = () => {
+    lastUsedAt = performance.now();
+    void set(button.getAttribute("aria-pressed") !== "true");
+  };
   if (isOnById.get(id)) void set(true);
 }
 
@@ -199,7 +219,7 @@ async function start() {
   isWanted = true;
   // Shown from the start so that "Tắt camera" works even if opening hangs.
   $("camera").classList.add("on");
-  if (isStarting || track) return;
+  if (isStarting || track || isPaused) return;
   isStarting = true;
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
@@ -207,7 +227,7 @@ async function start() {
       video: { facingMode: "environment", width: { ideal: 1920 }, height: { ideal: 1080 } },
     });
     const [mine] = stream.getVideoTracks();
-    if (!isWanted) {
+    if (!isWanted || isPaused) {
       mine.stop();
       return;
     }
@@ -220,9 +240,10 @@ async function start() {
     const caps = /** @type {{ zoom?: { max: number }, torch?: boolean }} */ (mine.getCapabilities?.() ?? {});
     if ((caps.zoom?.max ?? 0) >= 2) bindToggle("zoom", (isOn) => ({ zoom: isOn ? 2 : 1 }));
     if (caps.torch) bindToggle("torch", (isOn) => ({ torch: isOn }));
-    lastFrameAt = performance.now() + OPENING_MS;
+    lastUsedAt = performance.now();
+    lastFrameAt = lastUsedAt + OPENING_MS;
     watchFrames(mine);
-    showFrames(mine);
+    showFrames(mine, 0);
     void loop(mine);
   } catch (error) {
     if (!isWanted) return;
@@ -247,19 +268,23 @@ export function setupScanner(callback) {
   document.addEventListener("visibilitychange", () => {
     if (document.hidden || !isWanted) return;
     lastFrameAt = performance.now();
+    lastUsedAt = lastFrameAt;
     void audio?.resume();
     if (track?.readyState === "live") void video.play().catch(() => {});
     else if (!track) void start();
   });
 }
 
-/** @param {boolean} value */
+/** Turns the camera off while something covers it, and back on afterwards. @param {boolean} value */
 export function setPaused(value) {
   isPaused = value;
   // The box just counted is usually still in view; do not read it again straight away.
   lastSeenAt = performance.now();
-  lastFrameAt = lastSeenAt;
   restarts = 0;
-  // iOS may pause the video while a form covers it.
-  if (!value && track) void video.play().catch(() => {});
+  if (value) {
+    release();
+  } else if (isWanted) {
+    void audio?.resume();
+    void start();
+  }
 }

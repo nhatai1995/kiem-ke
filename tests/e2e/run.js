@@ -63,6 +63,13 @@ try {
   const page = await context.newPage();
   // Downloads by default; with fakeShare on, acts like an iPhone whose first attempt came too long after the tap.
   await page.addInitScript(() => {
+    window.tracks = [];
+    const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async (o) => {
+      const stream = await open(o);
+      window.tracks.push(stream.getVideoTracks()[0]);
+      return stream;
+    };
     navigator.canShare = () => Boolean(window.fakeShare);
     navigator.share = async ({ files }) => {
       window.shares = (window.shares ?? 0) + 1;
@@ -91,14 +98,10 @@ try {
   // Scan a known product, enter mixed units.
   await page.click("#camera-start");
   await dialog.getByRole("heading", { name: "Thuốc Ho Mẫu" }).waitFor({ timeout: 15000 });
-  // An iPhone can freeze the picture while the form covers it; only a new camera stream brings it back.
-  // The first new stream here never sends a picture, so the app has to try again.
+  // The camera is off while the form is open, so the phone stays cooler.
+  assert.deepEqual(await page.evaluate(() => [window.tracks.length, window.tracks[0].readyState]), [1, "ended"]);
+  // The camera opened next never sends a picture, like a frozen iPhone camera, so the app has to try again.
   await page.evaluate(() => {
-    const video = document.getElementById("video");
-    const frozen = video.srcObject;
-    const play = video.play.bind(video);
-    video.play = async () => (video.srcObject === frozen ? undefined : play());
-    video.pause();
     const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     window.opened = 0;
     navigator.mediaDevices.getUserMedia = async (o) => (++window.opened === 1 ? document.createElement("canvas").captureStream(0) : open(o));
@@ -111,7 +114,11 @@ try {
 
   // The saved count is on screen, and the picture fills the whole camera box.
   await page.getByText("Đã đếm 1/4").waitFor();
-  await page.waitForTimeout(3000);
+  await page.waitForFunction(() => {
+    const { width, height } = document.getElementById("preview");
+    return width > 0 && height > 0;
+  });
+  await page.waitForTimeout(300);
   await shot("camera");
   const preview = await page.evaluate(() => {
     const canvas = document.getElementById("preview");
@@ -159,6 +166,17 @@ try {
   await page.click("#camera-stop");
   await page.evaluate(() => window.finishOpening());
   await page.waitForFunction(() => window.lateTrack?.readyState === "ended", null, { timeout: 5000 });
+  assert.equal(await page.locator("#camera-start").isVisible(), true);
+
+  // A camera left alone turns itself off.
+  await page.evaluate(() => (navigator.mediaDevices.getUserMedia = async () => document.createElement("canvas").captureStream(0)));
+  await page.click("#camera-start");
+  await page.waitForFunction(() => document.getElementById("video").srcObject);
+  await page.evaluate(() => {
+    const now = performance.now.bind(performance);
+    performance.now = () => now() + 31000;
+  });
+  await page.getByText("Đã tắt camera cho đỡ nóng máy").waitFor({ timeout: 5000 });
   assert.equal(await page.locator("#camera-start").isVisible(), true);
 
   // Search without accents, then count a second time and add.
