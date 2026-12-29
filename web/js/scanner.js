@@ -55,6 +55,12 @@ const isOnById = new Map();
 /** @type {(code: string) => void} */
 let onScan = () => {};
 
+export function unlockAudio() {
+  // iOS only allows sound that was unlocked by a tap.
+  audio ??= new AudioContext();
+  void audio.resume();
+}
+
 function beep() {
   if (!audio) return;
   const osc = audio.createOscillator();
@@ -86,17 +92,17 @@ function handle(text, now) {
   onScan(text);
 }
 
-/** Draws the middle of the camera picture so that it fills the box. @param {CanvasRenderingContext2D} target @param {number} maxWidth */
-function drawFrame(target, maxWidth) {
-  const { videoWidth: vw, videoHeight: vh } = video;
-  const boxRatio = preview.clientWidth / Math.max(1, preview.clientHeight);
+/** Draws the middle of the camera picture so that it fills the box. @param {HTMLVideoElement} source @param {HTMLCanvasElement} box @param {CanvasRenderingContext2D} target @param {number} maxWidth */
+function drawFrame(source, box, target, maxWidth) {
+  const { videoWidth: vw, videoHeight: vh } = source;
+  const boxRatio = box.clientWidth / Math.max(1, box.clientHeight);
   const sw = Math.min(vw, vh * boxRatio);
   const sh = Math.min(vh, vw / boxRatio);
   const width = Math.round(Math.min(sw, maxWidth));
   const height = Math.round(width / boxRatio);
   if (target.canvas.width !== width) target.canvas.width = width;
   if (target.canvas.height !== height) target.canvas.height = height;
-  target.drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, width, height);
+  target.drawImage(source, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, width, height);
 }
 
 const isOnScreen = () => !isPaused && !document.hidden && preview.clientHeight > 0;
@@ -107,7 +113,7 @@ function showFrames(mine, drawnAt) {
   requestAnimationFrame((now) => {
     if (track !== mine) return;
     const isDue = now - drawnAt >= DRAW_GAP_MS && canDraw();
-    if (isDue) drawFrame(previewCtx, preview.clientWidth * Math.min(2, devicePixelRatio));
+    if (isDue) drawFrame(video, preview, previewCtx, preview.clientWidth * Math.min(2, devicePixelRatio));
     showFrames(mine, isDue ? now : drawnAt);
   });
 }
@@ -137,12 +143,15 @@ function restart() {
   if (restarts === MAX_RESTARTS) toast("Nếu camera vẫn đứng, bấm Tắt camera rồi quét lại.");
 }
 
-async function readFrame() {
-  drawFrame(ctx, MAX_SCAN_WIDTH);
+/** @param {HTMLVideoElement} source @param {HTMLCanvasElement} box */
+async function readFrameFrom(source, box) {
+  drawFrame(source, box, ctx, MAX_SCAN_WIDTH);
   const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
   const results = await zxing.readBarcodes(image, { formats: FORMATS, maxNumberOfSymbols: 1, tryHarder: true });
   return results.find((r) => r.isValid && r.text)?.text;
 }
+
+const readFrame = () => readFrameFrom(video, preview);
 
 /** @param {MediaStreamTrack} mine */
 async function loop(mine) {
@@ -259,9 +268,7 @@ async function start() {
 export function setupScanner(callback) {
   onScan = callback;
   $("camera-start").onclick = () => {
-    // iOS only allows sound that was unlocked by a tap.
-    audio ??= new AudioContext();
-    void audio.resume();
+    unlockAudio();
     void start();
   };
   $("camera-stop").onclick = stop;
@@ -273,6 +280,90 @@ export function setupScanner(callback) {
     if (track?.readyState === "live") void video.play().catch(() => {});
     else if (!track) void start();
   });
+}
+
+/**
+ * Opens the camera to read a single barcode, then stops automatically. Returns a stop function.
+ * @param {{ video: HTMLVideoElement, preview: HTMLCanvasElement, onCode: (code: string) => void, onError: (error: unknown) => void }} options
+ */
+export function startOneShotScan({ video: scanVideo, preview: scanPreview, onCode, onError }) {
+  const scanPreviewCtx = /** @type {CanvasRenderingContext2D} */ (scanPreview.getContext("2d"));
+  /** @type {MediaStreamTrack | null} */
+  let scanTrack = null;
+  let isActive = true;
+  let seen = "";
+
+  const stopScan = () => {
+    if (!isActive) return;
+    isActive = false;
+    scanTrack?.stop();
+    scanTrack = null;
+    scanVideo.srcObject = null;
+    scanPreview.width = 0;
+  };
+
+  /** @param {MediaStreamTrack} mine @param {number} drawnAt */
+  const drawLoop = (mine, drawnAt) => {
+    requestAnimationFrame((now) => {
+      if (!isActive || scanTrack !== mine) return;
+      const isDue = now - drawnAt >= DRAW_GAP_MS && !document.hidden && scanPreview.clientHeight > 0 && scanVideo.videoWidth > 0;
+      if (isDue) drawFrame(scanVideo, scanPreview, scanPreviewCtx, scanPreview.clientWidth * Math.min(2, devicePixelRatio));
+      drawLoop(mine, isDue ? now : drawnAt);
+    });
+  };
+
+  /** @param {MediaStreamTrack} mine */
+  const readLoop = async (mine) => {
+    if (!isActive || scanTrack !== mine) return;
+    if (mine.readyState !== "live") {
+      stopScan();
+      return;
+    }
+    try {
+      if (!document.hidden && scanPreview.clientHeight > 0 && scanVideo.videoWidth > 0) {
+        const text = await readFrameFrom(scanVideo, scanPreview);
+        if (!isActive || scanTrack !== mine) return;
+        if (text) {
+          if (text === seen) {
+            beep();
+            stopScan();
+            onCode(text);
+            return;
+          }
+          seen = text;
+        }
+      }
+    } catch (error) {
+      stopScan();
+      onError(error);
+      return;
+    }
+    setTimeout(() => void readLoop(mine), READ_GAP_MS);
+  };
+
+  navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: { facingMode: "environment", width: { ideal: 1920 }, height: { ideal: 1080 } },
+  }).then((stream) => {
+    const [mine] = stream.getVideoTracks();
+    if (!isActive) {
+      mine.stop();
+      return;
+    }
+    scanTrack = mine;
+    scanVideo.srcObject = stream;
+    scanVideo.play().catch((error) => {
+      if (isActive && scanTrack === mine && error.name !== "AbortError") toast(`Camera chưa chạy: ${messageOf(error)}`);
+    });
+    drawLoop(mine, 0);
+    void readLoop(mine);
+  }).catch((error) => {
+    if (!isActive) return;
+    stopScan();
+    onError(error);
+  });
+
+  return stopScan;
 }
 
 /** Turns the camera off while something covers it, and back on afterwards. @param {boolean} value */

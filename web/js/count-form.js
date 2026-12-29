@@ -13,6 +13,9 @@ import { $dialog, formatNumber, h, messageOf, signed } from "./dom.js";
  * @property {Product} product
  * @property {Count | undefined} before
  * @property {CountMode} defaultCountMode
+ * @property {boolean} hasCatalogBarcode
+ * @property {() => string[]} getBarcodes
+ * @property {() => Promise<void>} onScanBarcode
  * @property {(count: Count) => Promise<void>} onSave
  * @property {() => Promise<void>} onDelete
  */
@@ -58,6 +61,26 @@ export function openCountForm(options) {
   dialog.scrollTop = 0;
 }
 
+/** @param {FormOptions} options */
+function barcodeBar(options) {
+  const info = h("span.muted");
+  const button = h("button.small", { type: "button" });
+  const sync = () => {
+    const added = options.getBarcodes();
+    info.textContent = added.length
+      ? `Mã vạch đã thêm: ${added.join(", ")}`
+      : options.hasCatalogBarcode
+        ? "Đã có mã vạch"
+        : "Chưa có mã vạch";
+    button.textContent = added.length || options.hasCatalogBarcode ? "Quét thêm mã" : "Quét mã vạch";
+  };
+  button.addEventListener("click", () => {
+    void options.onScanBarcode().then(sync).catch((error) => alert(messageOf(error)));
+  });
+  sync();
+  return h("div.barcode-bar", {}, info, button);
+}
+
 /** @param {FormOptions} options @param {Count} before */
 function askMode(options, before) {
   const { product } = options;
@@ -72,6 +95,7 @@ function askMode(options, before) {
   };
   dialog.replaceChildren(
     header(product, product.code),
+    barcodeBar(options),
     h("div.notice", {}, h("strong", {}, `Đã đếm ${quantityText(totalOf(before), product)}`),
       ...before.lots.map((l) => h("div", {}, `Lô ${l.name}: ${formatNumber(l.qty)}`))),
     h("div.stack", {},
@@ -202,7 +226,7 @@ function showForm(options, mode) {
   const saveButton = h("button.primary", { type: "button", onclick: save }, mode === "add" ? "Cộng thêm" : "Lưu");
 
   const subtitle = `${product.code} · ${{ first: "Đếm mới", add: "Cộng thêm vào số đã đếm", replace: "Đếm lại từ đầu" }[mode]}`;
-  dialog.replaceChildren(header(product, subtitle), ...(modeSwitch ? [modeSwitch] : []), list,
+  dialog.replaceChildren(header(product, subtitle), barcodeBar(options), ...(modeSwitch ? [modeSwitch] : []), list,
     ...(newLotSection ? [newLotSection] : []),
     h("footer.sheet-foot", {}, summary, error, saveButton));
   render();

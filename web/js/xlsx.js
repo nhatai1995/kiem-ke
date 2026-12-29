@@ -3,7 +3,7 @@ import { strFromU8, strToU8, unzipSync, zipSync } from "../vendor/fflate.js";
 import { TEMPLATE_PARTS } from "./template.js";
 
 /** @typedef {import("./types").CellValue} CellValue */
-/** @typedef {{ code: string, qty: number | null, lots: import("./types").CountedLot[], diff: number }} ExportRow */
+/** @typedef {{ code: string, qty: number | null, lots: import("./types").CountedLot[], diff: number, barcode?: string | null }} ExportRow */
 
 const ENTITIES = /** @type {Record<string, string>} */ ({ amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" });
 
@@ -89,9 +89,8 @@ export function readSheet(bytes) {
 // Style ids defined by the template's styles.xml.
 const STYLE = { header: 1, number: 7, date: 8 };
 
-/** @param {number} x @param {number} y @param {CellValue | null} value @param {boolean} [isDiff] */
-function templateCell(x, y, value, isDiff = false) {
-  const kind = isDiff ? "number" : x < 2 ? (x === 0 ? "text" : "number") : ["text", "date", "number"][(x - 2) % 3];
+/** @param {number} x @param {number} y @param {CellValue | null} value @param {"text" | "date" | "number"} kind */
+function templateCell(x, y, value, kind) {
   const style = y === 1 ? STYLE.header : kind === "date" ? STYLE.date : kind === "number" ? STYLE.number : 0;
   const type = y === 1 || kind === "text" ? "str" : "n";
   const open = `<x:c r="${columnLetters(x)}${y}"${style ? ` s="${style}"` : ""} t="${type}"`;
@@ -106,17 +105,23 @@ function templateCell(x, y, value, isDiff = false) {
  */
 export function writeStockTake(rows) {
   const lotCount = Math.max(2, ...rows.map((r) => r.lots.length));
-  const width = 2 + lotCount * 3 + 1;
+  const width = 2 + lotCount * 3 + 2;
   const heads = ["Mã hàng", "Số lượng"];
-  for (let i = 1; i <= lotCount; i++) heads.push(`Lô ${i}`, `Hạn sử dụng ${i}`, `Số lượng ${i}`);
-  heads.push("Chênh lệch");
+  /** @type {("text" | "date" | "number")[]} */
+  const kinds = ["text", "number"];
+  for (let i = 1; i <= lotCount; i++) {
+    heads.push(`Lô ${i}`, `Hạn sử dụng ${i}`, `Số lượng ${i}`);
+    kinds.push("text", "date", "number");
+  }
+  heads.push("Chênh lệch", "Mã vạch");
+  kinds.push("number", "text");
   const lines = rows.map((r) => {
     const lotCells = r.lots.flatMap((l) => [l.name, l.exp, l.qty]);
     const pad = Array(lotCount * 3 - lotCells.length).fill(null);
-    return /** @type {(CellValue | null)[]} */ ([r.code, r.qty, ...lotCells, ...pad, r.diff]);
+    return /** @type {(CellValue | null)[]} */ ([r.code, r.qty, ...lotCells, ...pad, r.diff, r.barcode ?? null]);
   });
   const data = [heads, ...lines]
-    .map((line, i) => `<x:row r="${i + 1}" spans="1:${width}">${line.map((v, x) => templateCell(x, i + 1, v, x === width - 1)).join("")}</x:row>`)
+    .map((line, i) => `<x:row r="${i + 1}" spans="1:${width}">${line.map((v, x) => templateCell(x, i + 1, v, kinds[x])).join("")}</x:row>`)
     .join("");
   /** @type {Record<string, string>} */
   const slots = {

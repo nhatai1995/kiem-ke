@@ -200,12 +200,36 @@ try {
   await page.getByText("Không tìm thấy sản phẩm").waitFor();
   await page.click("#search-clear");
 
-  // Search without accents, then count a second time and add.
+  // Search without accents, scan to assign a barcode right from the count form, then count a second time and add.
+  const { symbol: sp3Symbol } = await writeBarcode("2000000000039", { format: "EAN13" });
+  const sp3Row = Array.from(sp3Symbol.data.slice(Math.floor(sp3Symbol.height / 2) * sp3Symbol.width, (Math.floor(sp3Symbol.height / 2) + 1) * sp3Symbol.width));
+  await page.evaluate(({ row }) => {
+    navigator.mediaDevices.getUserMedia = async () => {
+      const c = document.createElement("canvas");
+      c.width = 1280;
+      c.height = 960;
+      const g = c.getContext("2d");
+      g.fillStyle = "#fff";
+      g.fillRect(0, 0, c.width, c.height);
+      const s = Math.floor(600 / row.length);
+      const left = Math.floor((c.width - row.length * s) / 2);
+      g.fillStyle = "#000";
+      row.forEach((v, i) => { if (!v) g.fillRect(left + i * s, 380, s, 200); });
+      return c.captureStream(10);
+    };
+  }, { row: sp3Row });
   for (const [qty, before] of [["4", false], ["2", true]]) {
     await page.fill("#search", "bang dinh do");
     await page.locator("#results button").first().click();
     if (before) await dialog.getByRole("button", { name: /Cộng thêm/ }).click();
     await dialog.getByLabel("Số lượng, Cuộn").fill(qty);
+    if (!before) {
+      await dialog.getByText("Chưa có mã vạch").waitFor();
+      await dialog.getByRole("button", { name: "Quét mã vạch" }).click();
+      await page.locator("#barcode-dialog").waitFor({ state: "hidden", timeout: 10000 });
+      await dialog.getByText("Mã vạch đã thêm: 2000000000039").waitFor();
+      assert.equal(await dialog.getByLabel("Số lượng, Cuộn").inputValue(), "4");
+    }
     await save();
     await dialog.waitFor({ state: "hidden" });
   }
@@ -235,12 +259,13 @@ try {
   assert.equal(await page.locator('#tab-files [data-count-mode="lot"]').getAttribute("aria-pressed"), "true");
   await shot("files");
   const rows = readSheet(await download("#export-button"));
-  assert.equal(rows[0].at(-1), "Chênh lệch");
-  assert.deepEqual(rows.slice(1).map((r) => [r[0], r[1], r.slice(2, -1).filter((v) => v !== ""), r.at(-1)]), [
-    ["P1", 149, [], -43],
-    ["P2", "", ["A", 47100, 0, "B", 47200, 4, "C", 47300, 1, "moi1", 47818, 2], 0],
-    ["SP3", 6, [], -1],
-    ["P7", 0, [], -5],
+  assert.equal(rows[0].at(-2), "Chênh lệch");
+  assert.equal(rows[0].at(-1), "Mã vạch");
+  assert.deepEqual(rows.slice(1).map((r) => [r[0], r[1], r.slice(2, -2).filter((v) => v !== ""), r.at(-2), r.at(-1)]), [
+    ["P1", 149, [], -43, ""],
+    ["P2", "", ["A", 47100, 0, "B", 47200, 4, "C", 47300, 1, "moi1", 47818, 2], 0, "2000000000022"],
+    ["SP3", 6, [], -1, "2000000000039"],
+    ["P7", 0, [], -5, ""],
   ]);
 
   // Backup restores counts, assigned barcodes, mode, and zero-stock filter after a new session wiped counts.
@@ -271,12 +296,14 @@ try {
   assert.equal(await page.locator('#tab-files [data-count-mode="qty"]').getAttribute("aria-pressed"), "true");
   await page.evaluate(() => (window.fakeShare = false));
   const convertedRows = readSheet(await download("#export-button"));
-  assert.equal(convertedRows[0].length, 9);
+  assert.equal(convertedRows[0].length, 10);
   assert.equal(convertedRows[0][8], "Chênh lệch");
-  assert.deepEqual(convertedRows.find((r) => r[0] === "P2"), ["P2", 7, "", "", "", "", "", "", 0]);
+  assert.equal(convertedRows[0][9], "Mã vạch");
+  assert.deepEqual(convertedRows.find((r) => r[0] === "P2"), ["P2", 7, "", "", "", "", "", "", 0, "2000000000022"]);
+  assert.deepEqual(convertedRows.find((r) => r[0] === "SP3"), ["SP3", 6, "", "", "", "", "", "", -1, "2000000000039"]);
   await page.click("#nav-count");
   assert.equal(await page.isChecked("#hide-zero-stock"), true);
-  assert.deepEqual(JSON.parse(saved).aliases, { 2000000000022: "P2" });
+  assert.deepEqual(JSON.parse(saved).aliases, { 2000000000022: "P2", 2000000000039: "SP3" });
 
   // Assigned barcodes outlive a new product file, so the reminder must too.
   await page.click("#nav-count");
@@ -286,13 +313,14 @@ try {
   await page.setInputFiles("#catalog-file", { name: "moi.xlsx", mimeType: "", buffer: Buffer.from(sampleFile()) });
   await page.getByText("Đã đếm 0/4").waitFor();
   await page.click("#nav-files");
-  await page.getByText("1 thay đổi chưa sao lưu").waitFor({ timeout: 5000 });
-  await page.getByRole("button", { name: "Bỏ gán" }).click();
+  await page.getByText("2 thay đổi chưa sao lưu").waitFor({ timeout: 5000 });
+  await page.getByRole("button", { name: "Bỏ gán" }).first().click();
+  await page.getByRole("button", { name: "Bỏ gán" }).first().click();
   await page.locator("#alias-section").waitFor({ state: "hidden" });
   await page.reload();
   await page.click("#nav-files");
   assert.equal(await page.locator("#alias-section").isVisible(), false);
-  await page.getByText("2 thay đổi chưa sao lưu").waitFor();
+  await page.getByText("4 thay đổi chưa sao lưu").waitFor();
   assert.deepEqual(problems, []);
   console.log("PASS");
 } catch (error) {

@@ -105,19 +105,21 @@ test("export keeps every lot that has stock, even when more than six lots", () =
 
 test("export leaves out uncounted products and gives a quantity when no lot remains", () => {
   const count = { code: "SP9", at: 1, qty: null, lots: [{ name: "X", exp: 48000, qty: 0 }] };
-  assert.deepEqual(exportRows(products, new Map([["SP9", count]])), [{ code: "SP9", qty: 0, lots: [], diff: 0 }]);
+  assert.deepEqual(exportRows(products, new Map([["SP9", count]])), [{ code: "SP9", qty: 0, lots: [], diff: 0, barcode: null }]);
 });
 
-test("written file reads back exactly, with escaped lot names and diff column", () => {
+test("written file reads back exactly, with escaped lot names, diff, and barcode columns", () => {
   const rows = readSheet(writeStockTake([
-    { code: "SP3", qty: 7, lots: [], diff: 0 },
-    { code: "P2", qty: null, lots: ["A&<\"1", "007", "C"].map((name, i) => ({ name, exp: 47515 + i, qty: i })), diff: -4 },
+    { code: "SP3", qty: 7, lots: [], diff: 0, barcode: "0123456789012" },
+    { code: "P2", qty: null, lots: ["A&<\"1", "007", "C"].map((name, i) => ({ name, exp: 47515 + i, qty: i })), diff: -4, barcode: null },
   ]));
-  assert.equal(rows[0].length, 12);
+  assert.equal(rows[0].length, 13);
   assert.equal(rows[0][11], "Chênh lệch");
+  assert.equal(rows[0][12], "Mã vạch");
   assert.deepEqual(rows[1].slice(0, 3), ["SP3", 7, ""]);
   assert.equal(rows[1][11], 0);
-  assert.deepEqual(rows[2], ["P2", "", "A&<\"1", 47515, 0, "007", 47516, 1, "C", 47517, 2, -4]);
+  assert.equal(rows[1][12], "0123456789012");
+  assert.deepEqual(rows[2], ["P2", "", "A&<\"1", 47515, 0, "007", 47516, 1, "C", 47517, 2, -4, ""]);
 });
 
 test("parses catalogs without lot columns", () => {
@@ -154,17 +156,18 @@ test("summary matches quantity-only counts by total even for multi-lot products"
   assert.deepEqual(s.different, []);
 });
 
-test("quantity-only export writes total to column B, leaves lot columns blank, and puts diff in column I", () => {
+test("quantity-only export writes total to column B, diff in column I, and added barcodes in column J", () => {
   const rows = readSheet(writeStockTake(exportRows(products, new Map([
     ["P1", { code: "P1", at: 1, qty: 180, lots: [] }],
     ["P2", { code: "P2", at: 1, qty: 7, lots: [] }],
     ["SP3", { code: "SP3", at: 1, qty: 10, lots: [] }],
-  ]))));
-  assert.equal(rows[0].length, 9);
+  ]), { "8931234567890": "SP3", "8931234567891": "SP3" })));
+  assert.equal(rows[0].length, 10);
   assert.equal(rows[0][8], "Chênh lệch");
-  assert.deepEqual(rows[1], ["P1", 180, "", "", "", "", "", "", -12]);
-  assert.deepEqual(rows[2], ["P2", 7, "", "", "", "", "", "", 0]);
-  assert.deepEqual(rows[3], ["SP3", 10, "", "", "", "", "", "", 3]);
+  assert.equal(rows[0][9], "Mã vạch");
+  assert.deepEqual(rows[1], ["P1", 180, "", "", "", "", "", "", -12, ""]);
+  assert.deepEqual(rows[2], ["P2", 7, "", "", "", "", "", "", 0, ""]);
+  assert.deepEqual(rows[3], ["SP3", 10, "", "", "", "", "", "", 3, "8931234567890, 8931234567891"]);
 });
 
 test("rejects files that are not xlsx or not a backup", () => {

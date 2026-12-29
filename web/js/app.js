@@ -2,7 +2,7 @@ import { buildIndex, normalizeId, parseCatalog } from "./catalog.js";
 import { openCountForm } from "./count-form.js";
 import { MAX_TESTED_LOTS, exportRows, summarize, toQuantityCount, totalOf, zeroCount } from "./counting.js";
 import { $, $dialog, $input, formatNumber, h, messageOf, signed, toast } from "./dom.js";
-import { setPaused, setupScanner } from "./scanner.js";
+import { setPaused, setupScanner, startOneShotScan, unlockAudio } from "./scanner.js";
 import * as store from "./store.js";
 import { readSheet, writeStockTake } from "./xlsx.js";
 
@@ -25,6 +25,10 @@ const allProducts = () => state.catalog?.products ?? [];
 const activeProducts = () => (state.hideZeroStock ? allProducts().filter((p) => p.stock !== 0) : allProducts());
 const stockFilter = () => (state.hideZeroStock ? (/** @type {Product} */ p) => p.stock !== 0 : undefined);
 const lotCounts = () => [...state.counts.values()].filter((c) => c.qty === null);
+/** @param {string} code */
+const barcodesOf = (code) => Object.entries(state.aliases).filter(([, c]) => c === code).map(([id]) => id);
+/** @param {Product} p */
+const hasCatalogBarcode = (p) => p.ids.some((id) => id !== normalizeId(p.code) && /^\d{6,}$/.test(id));
 
 /** @param {unknown} promise */
 const report = (promise) => Promise.resolve(promise).catch((error) => alert(messageOf(error)));
@@ -59,6 +63,9 @@ function openProduct(product) {
     product,
     before: state.counts.get(product.code),
     defaultCountMode: state.countMode,
+    hasCatalogBarcode: hasCatalogBarcode(product),
+    getBarcodes: () => barcodesOf(product.code),
+    onScanBarcode: () => scanBarcodeFor(product),
     onSave: async (count) => {
       await saveCount(count);
       $input("search").value = "";
@@ -72,6 +79,64 @@ function openProduct(product) {
       render();
     },
   });
+}
+
+const barcodeDialog = $dialog("barcode-dialog");
+/** @type {(() => void) | null} */
+let stopBarcodeScan = null;
+$("barcode-close").onclick = () => barcodeDialog.close();
+barcodeDialog.addEventListener("close", () => {
+  stopBarcodeScan?.();
+  stopBarcodeScan = null;
+});
+
+/** Opens the camera modal to scan and automatically assign a barcode to a product. @param {Product} product */
+async function scanBarcodeFor(product) {
+  unlockAudio();
+  $("barcode-product").textContent = product.name;
+  barcodeDialog.showModal();
+  /** @type {string | null} */
+  const scanned = await new Promise((resolve) => {
+    /** @type {(value: string | null) => void} */
+    const finish = (value) => {
+      stopBarcodeScan?.();
+      stopBarcodeScan = null;
+      barcodeDialog.removeEventListener("close", onClose);
+      if (barcodeDialog.open) barcodeDialog.close();
+      resolve(value);
+    };
+    const onClose = () => finish(null);
+    barcodeDialog.addEventListener("close", onClose, { once: true });
+    stopBarcodeScan = startOneShotScan({
+      video: /** @type {HTMLVideoElement} */ ($("barcode-video")),
+      preview: /** @type {HTMLCanvasElement} */ ($("barcode-preview")),
+      onCode: (code) => finish(code),
+      onError: (error) => {
+        const isBlocked = error instanceof DOMException && error.name === "NotAllowedError";
+        alert(isBlocked ? "Camera đang bị chặn. Mở lại app và chọn Cho phép khi được hỏi." : `Không mở được camera: ${messageOf(error)}`);
+        finish(null);
+      },
+    });
+  });
+  if (!scanned) return;
+  const id = normalizeId(scanned);
+  const existing = index.find(id, state.aliases);
+  if (existing) {
+    if (existing.code === product.code) {
+      toast(state.aliases[id] === product.code ? `Mã vạch ${id} đã được gán cho sản phẩm này` : `Sản phẩm này đã có mã vạch ${id}`);
+      return;
+    }
+    if (state.aliases[id] !== existing.code) {
+      alert(`Mã vạch ${id} đã thuộc sản phẩm "${existing.name}" (${existing.code}) trong danh sách.`);
+      return;
+    }
+    if (!confirm(`Mã vạch ${id} đang gán cho "${existing.name}". Đổi sang "${product.name}"?`)) return;
+  }
+  await store.setAlias(id, product.code, state.sinceBackup + 1);
+  state.sinceBackup += 1;
+  state.aliases[id] = product.code;
+  render();
+  toast(`Đã thêm mã vạch ${id}`);
 }
 
 const assignDialog = $dialog("assign-dialog");
@@ -296,7 +361,7 @@ async function convertLotCounts() {
 }
 
 async function exportForKiotViet() {
-  const rows = exportRows(activeProducts(), state.counts);
+  const rows = exportRows(activeProducts(), state.counts, state.aliases);
   const { uncounted } = summarize(activeProducts(), state.counts);
   if (uncounted.length && !confirm(`Còn ${uncounted.length} sản phẩm có tồn nhưng chưa đếm. File sẽ không có các sản phẩm này. Vẫn xuất?`)) return;
   const crowded = rows.filter((r) => r.lots.length > MAX_TESTED_LOTS);

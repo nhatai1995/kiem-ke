@@ -102,6 +102,14 @@
 </nav>
 
 <dialog id="count-dialog" aria-label="Đếm sản phẩm"></dialog>
+<dialog id="barcode-dialog" aria-labelledby="barcode-title">
+  <header class="sheet-head">
+    <div><h2 id="barcode-title">Quét mã vạch</h2><p id="barcode-product" class="muted"></p></div>
+    <button id="barcode-close" type="button" class="icon" aria-label="Đóng">✕</button>
+  </header>
+  <div id="barcode-view"><video id="barcode-video" playsinline muted></video><canvas id="barcode-preview"></canvas><div id="barcode-frame"></div></div>
+  <p class="muted">Đưa mã vạch của sản phẩm vào khung hình để tự động gán.</p>
+</dialog>
 <dialog id="assign-dialog" aria-labelledby="assign-title">
   <header class="sheet-head">
     <div><h2 id="assign-title">Mã chưa có trong danh sách</h2><p id="assign-code" class="muted"></p></div>

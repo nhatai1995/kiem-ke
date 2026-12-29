@@ -109,9 +109,16 @@ export function summarize(products, counts) {
 
 /**
  * KiotViet treats a lot left out of the file as missing stock, so only lots that are zero on both sides may be dropped.
- * @param {Product[]} products @param {Map<string, Count>} counts
+ * @param {Product[]} products @param {Map<string, Count>} counts @param {Record<string, string>} [aliases]
  */
-export function exportRows(products, counts) {
+export function exportRows(products, counts, aliases = {}) {
+  /** @type {Map<string, string[]>} */
+  const barcodesByCode = new Map();
+  for (const [id, code] of Object.entries(aliases)) {
+    const list = barcodesByCode.get(code) ?? [];
+    list.push(id);
+    barcodesByCode.set(code, list);
+  }
   return products.flatMap((p) => {
     const count = counts.get(p.code);
     if (!count) return [];
@@ -121,6 +128,7 @@ export function exportRows(products, counts) {
     // A product whose only lots were new ones counted as zero still needs a quantity.
     const qty = count.qty ?? (lots.length ? null : 0);
     const diff = totalOf(count) - p.stock;
-    return [{ code: p.code, qty, lots, diff }];
+    const barcode = barcodesByCode.get(p.code)?.join(", ") || null;
+    return [{ code: p.code, qty, lots, diff, barcode }];
   });
 }
