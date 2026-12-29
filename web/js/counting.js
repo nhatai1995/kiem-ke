@@ -65,7 +65,9 @@ export function buildCount(product, input, now) {
   if (lots.every((l) => isBlank(l.values))) return { error: "Chưa nhập số lượng lô nào." };
   const forgotten = lots.filter((l) => isBlank(l.values) && (l.isNew || (mode !== "add" && l.stock !== 0)));
   if (forgotten.length) return { error: `Chưa nhập lô ${forgotten.map((l) => l.name).join(", ")}. Nếu đã hết hàng, hãy nhập 0.` };
-  const counted = lots.map((l) => ({ name: l.name.trim(), exp: l.exp, qty: toBase(l.values, product.units) }));
+  // A lot left blank while adding was not looked at, so it must not turn into a counted zero.
+  const entered = mode === "add" ? lots.filter((l) => !isBlank(l.values)) : lots;
+  const counted = entered.map((l) => ({ name: l.name.trim(), exp: l.exp, qty: toBase(l.values, product.units) }));
   return { count: { code: product.code, at: now, qty: null, lots: counted } };
 }
 

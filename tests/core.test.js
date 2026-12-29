@@ -205,6 +205,15 @@ test("a count cannot be confirmed when units changed or a lot in stock was not c
   assert.deepEqual(planUpdate(catalog, products, new Map([["P1", { ...old, at: 9 }]])).recount, []);
 });
 
+test("adding stock leaves a blank lot uncounted instead of zero", () => {
+  const p2 = get("P2");
+  const before = { code: "P2", at: 1, qty: null, lots: [{ name: "B", exp: 47200, qty: 4 }] };
+  const add = (c) => mergeCounts(before, buildCount(p2, input(p2, p2.lots.map((l) => [{ B: "1", C: c }[l.name] ?? ""]), "add"), 2).count);
+  assert.deepEqual(add("").lots, [{ name: "B", exp: 47200, qty: 5 }]);
+  assert.equal(mustRecount(null, p2, add("")), true);
+  assert.equal(mustRecount(null, p2, add("0")), false);
+});
+
 test("rejects files that are not xlsx or not a backup", () => {
   assert.throws(() => readSheet(new Uint8Array([1, 2, 3])), /không phải Excel/);
   assert.throws(() => parseBackup("{"), /sao lưu/);
