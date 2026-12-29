@@ -242,7 +242,9 @@ async function saveUnlisted() {
     note: $input("unlisted-note").value,
     at: editedUnlisted?.at ?? Date.now(),
   };
-  const known = entry.barcode.trim() && index.find(entry.barcode, state.aliases);
+  // An entry whose barcode has since joined the product list must stay editable.
+  const isNewBarcode = normalizeId(entry.barcode) !== (editedUnlisted?.barcode ?? "");
+  const known = entry.barcode.trim() && isNewBarcode && index.find(entry.barcode, state.aliases);
   const outcome = known ? { error: `Mã vạch này đã có trong danh sách: ${known.name}.` } : putUnlisted(state.unlisted, entry, editedUnlisted);
   if ("error" in outcome) {
     $("unlisted-error").textContent = outcome.error;

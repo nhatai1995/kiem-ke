@@ -410,6 +410,36 @@ try {
   assert.deepEqual(readSheet(extra).slice(1).map((r) => r.slice(0, 3)), [["Dầu Gió Mẫu", "", "3 chai"], ["Kem Mẫu", "2000000000022", ""]]);
   await page.locator("#unlisted-list").getByRole("button", { name: "Xóa" }).first().click();
   await page.getByText("Hàng chưa có trong danh sách (1)").waitFor();
+
+  // The list survives a backup, a delete and a restore.
+  await page.evaluate(() => (window.fakeShare = true));
+  await page.click("#backup-button");
+  await page.getByRole("button", { name: "Gửi hoặc lưu file" }).click();
+  await page.getByText("Mọi thứ đã sao lưu").waitFor();
+  const withUnlisted = Buffer.from(await page.evaluate(() => window.shared));
+  await page.locator("#unlisted-list").getByRole("button", { name: "Xóa" }).click();
+  await page.locator("#unlisted-section").waitFor({ state: "hidden" });
+  await page.setInputFiles("#restore-file", { name: "b.json", mimeType: "", buffer: withUnlisted });
+  await page.getByRole("button", { name: /^Đã đếm/ }).waitFor();
+  await page.reload();
+  await page.click("#nav-files");
+  await page.getByText("Hàng chưa có trong danh sách (1)").waitFor();
+
+  // Its barcode later joins the product list: the entry says so and its note can still be changed.
+  await page.click("#nav-count");
+  await page.click("#camera-start");
+  await dialog.getByRole("heading", { name: "Thuốc Ho Mẫu" }).waitFor();
+  await dialog.getByRole("button", { name: "Đóng" }).click();
+  await page.locator("#assign-dialog[open]").waitFor();
+  await page.fill("#assign-search", "siro");
+  await page.locator("#assign-results button").first().click();
+  await dialog.getByRole("button", { name: "Đóng" }).click();
+  await page.click("#nav-files");
+  await page.locator("#unlisted-list").getByText("Nay đã có: Siro").click();
+  await page.fill("#unlisted-note", "đã tạo mã");
+  await page.click("#unlisted-save");
+  await unlisted.waitFor({ state: "hidden" });
+  await page.locator("#unlisted-list").getByText("đã tạo mã").waitFor();
   assert.deepEqual(problems, []);
   console.log("PASS");
 } catch (error) {
