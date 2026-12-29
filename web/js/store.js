@@ -119,6 +119,13 @@ export const replaceCatalog = (catalog, sinceBackup) =>
     store("meta").put(sinceBackup, "sinceBackup");
   });
 
+/** Updates the product list of the running session; counts and assigned barcodes stay. @param {Catalog} catalog @param {number} sinceBackup */
+export const updateCatalog = (catalog, sinceBackup) =>
+  write((store) => {
+    store("meta").put(catalog, "catalog");
+    store("meta").put(sinceBackup, "sinceBackup");
+  });
+
 /** @param {Backup} backup */
 export const restore = (backup) =>
   write((store) => {
@@ -158,6 +165,7 @@ export function parseBackup(text) {
       isText(c.code) && isNumber(c.at) && (c.qty === null || isNumber(c.qty)) &&
       isListOf(c.lots, (l) => isText(l.name) && isNumber(l.exp) && isNumber(l.qty))) &&
     isObject(data.catalog) && isText(data.catalog.fileName) && isNumber(data.catalog.importedAt) &&
+    (data.catalog.recheck === undefined || (Array.isArray(data.catalog.recheck) && data.catalog.recheck.every(isText))) &&
     isListOf(data.catalog.products, (p) =>
       isText(p.code) && isText(p.name) && isNumber(p.stock) && isNumber(p.cost) &&
       Array.isArray(p.ids) && p.ids.every(isText) &&

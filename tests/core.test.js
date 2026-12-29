@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildIndex, formatSerial, parseCatalog, parseExpiry } from "../web/js/catalog.js";
-import { buildCount, describeQuantity, exportRows, mergeCounts, summarize, toQuantityCount, zeroCount } from "../web/js/counting.js";
+import { buildCount, describeQuantity, exportRows, mergeCounts, pendingRecheck, planUpdate, summarize, toQuantityCount, zeroCount } from "../web/js/counting.js";
 import { parseBackup } from "../web/js/store.js";
 import { readSheet, writeStockTake } from "../web/js/xlsx.js";
 import { sampleRows } from "./sample.js";
@@ -168,6 +168,26 @@ test("quantity-only export writes total to column B, diff in column I, and added
   assert.deepEqual(rows[1], ["P1", 180, "", "", "", "", "", "", -12, ""]);
   assert.deepEqual(rows[2], ["P2", 7, "", "", "", "", "", "", 0, ""]);
   assert.deepEqual(rows[3], ["SP3", 10, "", "", "", "", "", "", 3, "8931234567890, 8931234567891"]);
+});
+
+test("an update keeps counts and lists those whose stock, lots or units changed", () => {
+  const catalog = { fileName: "a", importedAt: 5, products };
+  const qty = (code) => [code, { code, at: 10, qty: 1, lots: [] }];
+  const counts = new Map([qty("P1"), qty("P2"), qty("SP3"), qty("SP9"), ["P7", zeroCount(get("P7"), 10)]]);
+  const rows = sampleRows();
+  rows[3][7] = 50; // P1: a box now holds 50
+  rows[4][9] = 3; // P2: same total, other lot stock, but counted without lots
+  rows[4][15] = 4;
+  rows[7][12] = 47009; // P7: a lot counted by lot changed its expiry
+  rows[5][4] = 6; // SP3: sold one
+  const plan = planUpdate(catalog, parseCatalog([...rows.filter((r) => r[0] !== "SP9"), ["MOI", "", "Hàng Mới", 1, 2, "Hộp", "", 1]]), counts);
+  assert.deepEqual(plan, { added: 1, removed: 1, recheck: ["P1", "SP3", "P7"], missing: ["SP9"] });
+
+  const next = { ...catalog, importedAt: 20, recheck: plan.recheck };
+  counts.set("P1", { code: "P1", at: 30, qty: 2, lots: [] });
+  assert.deepEqual(pendingRecheck(next, counts), ["SP3", "P7"]);
+  // Another update with the same data must not lose what still waits.
+  assert.deepEqual(planUpdate(next, products, new Map([qty("SP3")])).recheck, ["SP3"]);
 });
 
 test("rejects files that are not xlsx or not a backup", () => {

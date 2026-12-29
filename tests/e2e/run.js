@@ -8,7 +8,7 @@ import { extname, join, normalize } from "node:path";
 import { chromium } from "playwright-core";
 import { prepareZXingModule, writeBarcode } from "zxing-wasm/full";
 import { readSheet } from "../../web/js/xlsx.js";
-import { sampleFile } from "../sample.js";
+import { sampleFile, sampleRows } from "../sample.js";
 
 const root = join(import.meta.dirname, "../..");
 const temp = mkdtempSync(join(tmpdir(), "kiem-ke-"));
@@ -304,6 +304,26 @@ try {
   await page.click("#nav-count");
   assert.equal(await page.isChecked("#hide-zero-stock"), true);
   assert.deepEqual(JSON.parse(saved).aliases, { 2000000000022: "P2", 2000000000039: "SP3" });
+
+  // Updating the product list keeps the counts and points out the ones that need another look.
+  const newer = sampleRows();
+  newer.find((r) => r[0] === "SP3")[4] = 0;
+  newer.push(["MOI", "", "Hàng Mới", 100, 3, "Hộp", "", 1]);
+  await page.click("#nav-files");
+  await page.setInputFiles("#update-file", { name: "cap-nhat.xlsx", mimeType: "", buffer: Buffer.from(sampleFile(newer)) });
+  await page.getByRole("button", { name: "Cần xem lại (1)" }).waitFor();
+  await page.getByRole("button", { name: "Đã đếm (4)" }).waitFor();
+  await page.getByRole("button", { name: "Chưa đếm (1)" }).waitFor();
+  await shot("recheck");
+  await page.click("#nav-files");
+  await shot("update");
+  assert.equal(readSheet(await download("#export-button")).find((r) => r[0] === "SP3")[1], 6);
+  await page.reload();
+  await page.click("#nav-summary");
+  await page.getByRole("button", { name: "Cần xem lại (1)" }).click();
+  await page.getByRole("button", { name: "Vẫn đúng" }).click();
+  await page.getByRole("button", { name: /^Cần xem lại/ }).waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "Đã đếm (4)" }).waitFor();
 
   // Assigned barcodes outlive a new product file, so the reminder must too.
   await page.click("#nav-count");
