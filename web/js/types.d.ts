@@ -40,6 +40,14 @@ export interface Count {
   qty: number | null;
   lots: CountedLot[];
 }
+/** A product seen on the shelf that is not in the product list. */
+export interface Unlisted {
+  /** Empty when the product was typed by name. */
+  barcode: string;
+  name: string;
+  note: string;
+  at: number;
+}
 export type CountMode = "qty" | "lot";
 export interface Backup {
   app: "kiem-ke";
@@ -50,6 +58,7 @@ export interface Backup {
   aliases: Record<string, string>;
   countMode?: CountMode;
   hideZeroStock?: boolean;
+  unlisted?: Unlisted[];
 }
 export interface LotInput extends Lot {
   stock: number;

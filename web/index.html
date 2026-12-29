@@ -79,6 +79,12 @@
     <h2>Kết quả kiểm kho</h2>
     <p>Xuất file rồi nhập vào phiếu kiểm kho trên KiotViet. Xem kỹ phiếu trước khi bấm Hoàn thành.</p>
     <button id="export-button" type="button" class="primary">Xuất file KiotViet</button>
+    <div id="unlisted-section" hidden>
+      <h2 id="unlisted-title"></h2>
+      <p class="muted">Các sản phẩm này không nằm trong file nhập KiotViet. Xuất file riêng để kiểm tra và tạo mã sau.</p>
+      <button id="unlisted-export" type="button">Xuất danh sách cần kiểm tra</button>
+      <ul id="unlisted-list" class="list"></ul>
+    </div>
     <h2>Sao lưu</h2>
     <p id="backup-info"></p>
     <div class="stack">
@@ -122,6 +128,18 @@
   <p>Tìm sản phẩm để gán mã này. Lần sau chỉ cần quét. Mã gán chỉ lưu trong app, không đổi trên KiotViet.</p>
   <input id="assign-search" type="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Tìm tên sản phẩm" aria-label="Tìm tên sản phẩm">
   <ul id="assign-results" class="list"></ul>
+  <p id="assign-hidden" class="notice" hidden></p>
+  <button id="assign-unlisted" type="button"></button>
+</dialog>
+<dialog id="unlisted-dialog" aria-labelledby="unlisted-heading">
+  <header class="sheet-head">
+    <div><h2 id="unlisted-heading">Lưu sản phẩm để kiểm tra sau</h2><p class="muted">Dùng cho hàng có trên kệ mà chưa có trong danh sách.</p></div>
+    <button id="unlisted-close" type="button" class="icon" aria-label="Đóng">✕</button>
+  </header>
+  <label class="field">Tên sản phẩm<input id="unlisted-name" type="text" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="200"></label>
+  <label class="field">Mã vạch (nếu có)<input id="unlisted-barcode" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" maxlength="100"></label>
+  <label class="field">Số lượng, ghi chú (nếu cần)<input id="unlisted-note" type="text" autocomplete="off" maxlength="200" placeholder="Ví dụ: 3 hộp, kệ số 2"></label>
+  <footer class="sheet-foot"><p id="unlisted-error" class="error" role="alert"></p><button id="unlisted-save" type="button" class="primary">Lưu</button></footer>
 </dialog>
 <dialog id="share-dialog" aria-labelledby="share-title">
   <h2 id="share-title">File đã sẵn sàng</h2>

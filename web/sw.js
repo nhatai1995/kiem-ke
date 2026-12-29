@@ -2,7 +2,7 @@
 const CACHE = "kiem-ke-__VERSION__";
 const FILES = [
   "./", "style.css", "manifest.webmanifest", "icon-180.png",
-  "js/app.js", "js/catalog.js", "js/count-form.js", "js/counting.js", "js/dom.js", "js/scanner.js", "js/store.js", "js/template.js", "js/xlsx.js",
+  "js/app.js", "js/catalog.js", "js/count-form.js", "js/counting.js", "js/dom.js", "js/scanner.js", "js/store.js", "js/template.js", "js/unlisted.js", "js/xlsx.js",
   "vendor/fflate.js", "vendor/zxing-reader.js", "vendor/zxing_reader.wasm",
 ];
 

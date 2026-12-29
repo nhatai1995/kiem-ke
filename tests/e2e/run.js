@@ -379,6 +379,37 @@ try {
   await page.click("#nav-files");
   assert.equal(await page.locator("#alias-section").isVisible(), false);
   await page.getByText("4 thay đổi chưa sao lưu").waitFor();
+
+  // Products missing from the list are saved from a search or a scan, and go to their own file.
+  const unlisted = page.locator("#unlisted-dialog");
+  await page.click("#nav-count");
+  await page.fill("#search", "gac mau");
+  await page.locator("#results").getByText("đang ẩn vì tồn = 0").waitFor();
+  await page.fill("#search", "Dầu Gió Mẫu");
+  await page.getByRole("button", { name: /Lưu "Dầu Gió Mẫu" để kiểm tra sau/ }).click();
+  await page.fill("#unlisted-note", "3 chai");
+  await shot("unlisted-form");
+  await page.click("#unlisted-save");
+  await unlisted.waitFor({ state: "hidden" });
+  await page.click("#camera-start");
+  await dialog.getByRole("heading", { name: "Thuốc Ho Mẫu" }).waitFor();
+  await dialog.getByRole("button", { name: "Đóng" }).click();
+  await page.locator("#assign-dialog[open]").waitFor();
+  await shot("assign");
+  await page.click("#assign-unlisted");
+  await page.fill("#unlisted-name", "Kem Mẫu");
+  await page.click("#unlisted-save");
+  await unlisted.waitFor({ state: "hidden" });
+  await page.reload();
+  await page.click("#nav-files");
+  await page.getByText("Hàng chưa có trong danh sách (2)").waitFor();
+  await page.locator("#unlisted-section").scrollIntoViewIfNeeded();
+  await shot("unlisted-list");
+  const extra = await download("#unlisted-export");
+  writeFileSync(join(temp, "hang-chua-co.xlsx"), extra);
+  assert.deepEqual(readSheet(extra).slice(1).map((r) => r.slice(0, 3)), [["Dầu Gió Mẫu", "", "3 chai"], ["Kem Mẫu", "2000000000022", ""]]);
+  await page.locator("#unlisted-list").getByRole("button", { name: "Xóa" }).first().click();
+  await page.getByText("Hàng chưa có trong danh sách (1)").waitFor();
   assert.deepEqual(problems, []);
   console.log("PASS");
 } catch (error) {

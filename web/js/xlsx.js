@@ -134,3 +134,30 @@ export function writeStockTake(rows) {
   const files = Object.entries(TEMPLATE_PARTS).map(([name, text]) => [name, strToU8(text.replace(/\{\{(\w+)\}\}/g, (_, k) => slots[k]))]);
   return zipSync(Object.fromEntries(files));
 }
+
+const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+const PACKAGE = "http://schemas.openxmlformats.org/package/2006";
+const OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const SHEET_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const SHEET_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml";
+
+/**
+ * Writes a plain sheet of text, so barcodes keep their leading zeros. Not for KiotViet's import.
+ * @param {string[][]} rows
+ * @returns {Uint8Array}
+ */
+export function writeTextTable(rows) {
+  // Control characters are not allowed in XML and would make Excel refuse the file.
+  const clean = (/** @type {string} */ text) => escapeXml(text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, ""));
+  const cell = (/** @type {string} */ text, /** @type {number} */ x, /** @type {number} */ y) =>
+    `<c r="${columnLetters(x)}${y}" t="inlineStr"><is><t xml:space="preserve">${clean(text)}</t></is></c>`;
+  const data = rows.map((row, i) => `<row r="${i + 1}">${row.map((v, x) => cell(v, x, i + 1)).join("")}</row>`).join("");
+  const parts = {
+    "[Content_Types].xml": `<Types xmlns="${PACKAGE}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${SHEET_TYPE}.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${SHEET_TYPE}.worksheet+xml"/></Types>`,
+    "_rels/.rels": `<Relationships xmlns="${PACKAGE}/relationships"><Relationship Id="rId1" Type="${OFFICE}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+    "xl/workbook.xml": `<workbook xmlns="${SHEET_NS}" xmlns:r="${OFFICE}"><sheets><sheet name="HangChuaCo" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+    "xl/_rels/workbook.xml.rels": `<Relationships xmlns="${PACKAGE}/relationships"><Relationship Id="rId1" Type="${OFFICE}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+    "xl/worksheets/sheet1.xml": `<worksheet xmlns="${SHEET_NS}"><cols><col min="1" max="1" width="45" customWidth="1"/><col min="2" max="4" width="24" customWidth="1"/></cols><sheetData>${data}</sheetData></worksheet>`,
+  };
+  return zipSync(Object.fromEntries(Object.entries(parts).map(([name, xml]) => [name, strToU8(XML_HEAD + xml)])));
+}

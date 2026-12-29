@@ -4,11 +4,13 @@ import { MAX_TESTED_LOTS, exportRows, mustRecount, pendingRecheck, planUpdate, s
 import { $, $dialog, $input, formatNumber, h, messageOf, signed, toast } from "./dom.js";
 import { setPaused, setupScanner, startOneShotScan, unlockAudio } from "./scanner.js";
 import * as store from "./store.js";
-import { readSheet, writeStockTake } from "./xlsx.js";
+import { draftFrom, putUnlisted, unlistedRows } from "./unlisted.js";
+import { readSheet, writeStockTake, writeTextTable } from "./xlsx.js";
 
 /** @typedef {import("./types").Product} Product */
 /** @typedef {import("./types").Count} Count */
 /** @typedef {import("./types").CountMode} CountMode */
+/** @typedef {import("./types").Unlisted} Unlisted */
 
 const SEARCH_LIMIT = 30;
 const RECENT_LIMIT = 8;
@@ -161,6 +163,9 @@ function openAssign(id) {
   $("assign-code").textContent = id;
   $input("assign-search").value = "";
   $("assign-results").replaceChildren();
+  $("assign-hidden").hidden = true;
+  const saved = findUnlisted(unknownId);
+  $("assign-unlisted").textContent = saved ? `Đã lưu để kiểm tra${saved.name ? `: ${saved.name}` : ""}. Bấm để sửa` : "Không tìm thấy? Lưu lại để kiểm tra sau";
   assignDialog.showModal();
 }
 
@@ -189,7 +194,96 @@ $("assign-close").onclick = () => assignDialog.close();
 $input("assign-search").oninput = () => {
   const found = index.search($input("assign-search").value, SEARCH_LIMIT, isActive);
   $("assign-results").replaceChildren(...found.map((p) => productRow(p, stockText(p), () => void report(assign(p)))));
+  const hidden = found.length ? 0 : countHidden($input("assign-search").value);
+  $("assign-hidden").hidden = !hidden;
+  $("assign-hidden").textContent = hiddenText(hidden);
 };
+$("assign-unlisted").onclick = () => {
+  const saved = findUnlisted(unknownId);
+  const name = $input("assign-search").value;
+  assignDialog.close();
+  openUnlisted(saved ?? { barcode: unknownId, name }, saved);
+};
+
+/** Matches that the zero-stock filter hides; they are in the list, so they must not be saved as unknown. @param {string} query */
+const countHidden = (query) => (state.hideZeroStock ? index.search(query, SEARCH_LIMIT, (p) => !isActive(p)).length : 0);
+/** @param {number} n */
+const hiddenText = (n) => `Có ${n} sản phẩm khớp nhưng đang ẩn vì tồn = 0. Hãy bỏ chọn "Chỉ kiểm kê hàng có tồn kho" để thấy.`;
+
+const unlistedDialog = $dialog("unlisted-dialog");
+/** @type {Unlisted | null} */
+let editedUnlisted = null;
+/** @param {string} barcode */
+const findUnlisted = (barcode) => state.unlisted.find((u) => u.barcode !== "" && u.barcode === barcode) ?? null;
+
+/** @param {{ barcode: string, name: string, note?: string }} draft @param {Unlisted | null} [edited] the saved entry to change */
+function openUnlisted(draft, edited = null) {
+  setPaused(true);
+  editedUnlisted = edited;
+  $input("unlisted-name").value = draft.name;
+  $input("unlisted-barcode").value = draft.barcode;
+  $input("unlisted-note").value = draft.note ?? "";
+  $("unlisted-error").textContent = "";
+  unlistedDialog.showModal();
+}
+
+/** @param {Unlisted[]} list */
+async function storeUnlisted(list) {
+  await store.saveUnlisted(list, state.sinceBackup + 1);
+  state.sinceBackup += 1;
+  state.unlisted = list;
+  render();
+}
+
+async function saveUnlisted() {
+  const entry = {
+    name: $input("unlisted-name").value,
+    barcode: $input("unlisted-barcode").value,
+    note: $input("unlisted-note").value,
+    at: editedUnlisted?.at ?? Date.now(),
+  };
+  const known = entry.barcode.trim() && index.find(entry.barcode, state.aliases);
+  const outcome = known ? { error: `Mã vạch này đã có trong danh sách: ${known.name}.` } : putUnlisted(state.unlisted, entry, editedUnlisted);
+  if ("error" in outcome) {
+    $("unlisted-error").textContent = outcome.error;
+    return;
+  }
+  $("unlisted-save").toggleAttribute("disabled", true);
+  try {
+    await storeUnlisted(outcome.list);
+    $input("search").value = "";
+    render();
+    unlistedDialog.close();
+    toast("Đã lưu để kiểm tra sau, xem ở tab File");
+  } catch (error) {
+    $("unlisted-error").textContent = `CHƯA LƯU ĐƯỢC: ${messageOf(error)}`;
+  } finally {
+    $("unlisted-save").toggleAttribute("disabled", false);
+  }
+}
+unlistedDialog.addEventListener("close", syncCamera);
+$("unlisted-close").onclick = () => unlistedDialog.close();
+$("unlisted-save").onclick = () => void saveUnlisted();
+
+/** @param {Unlisted} entry */
+async function removeUnlisted(entry) {
+  if (!confirm(`Xóa "${entry.name || entry.barcode}" khỏi danh sách cần kiểm tra?`)) return;
+  await storeUnlisted(state.unlisted.filter((u) => u !== entry));
+}
+
+const exportUnlisted = () =>
+  deliver(new File([/** @type {BlobPart} */ (writeTextTable(unlistedRows(state.unlisted)))], `HangChuaCo-${stamp()}.xlsx`, { type: XLSX_TYPE }));
+
+function renderUnlisted() {
+  $("unlisted-section").hidden = !state.unlisted.length;
+  $("unlisted-title").textContent = `Hàng chưa có trong danh sách (${state.unlisted.length})`;
+  $("unlisted-list").replaceChildren(...state.unlisted.map((u) => {
+    const listed = u.barcode ? index.find(u.barcode, state.aliases) : undefined;
+    const detail = [u.name && u.barcode, u.note, listed && `Nay đã có: ${listed.name}`].filter(Boolean).join(" · ");
+    return h("li", {}, h("button.item", { type: "button", onclick: () => openUnlisted(u, u) }, h("strong", {}, u.name || u.barcode), h("span.muted", {}, detail)),
+      h("button.small", { type: "button", onclick: () => void report(removeUnlisted(u)) }, "Xóa"));
+  }));
+}
 
 setupScanner((code) => {
   if (!state.catalog || document.querySelector("dialog[open]")) return;
@@ -224,6 +318,11 @@ function renderCount() {
     const count = state.counts.get(p.code);
     return productRow(p, count ? countedText(p, count) : stockText(p), () => openProduct(p));
   }));
+  if (!isSearching) return;
+  const hidden = found.length ? 0 : countHidden(query);
+  if (hidden) $("results").append(h("li", {}, h("p.notice", {}, hiddenText(hidden))));
+  else $("results").append(h("li", {}, h("button.item", { type: "button", onclick: () => openUnlisted(draftFrom(query)) },
+    h("strong", {}, `+ Lưu "${query.trim()}" để kiểm tra sau`), h("span.muted", {}, "Dùng khi hàng có trên kệ mà không có trong danh sách"))));
 }
 
 /** @param {Product} p */
@@ -308,6 +407,7 @@ function render() {
   renderCount();
   renderSummary();
   renderFiles();
+  renderUnlisted();
 }
 
 /** @param {string} name */
@@ -361,8 +461,8 @@ async function importCatalog(file) {
   const parsed = parseCatalog(readSheet(new Uint8Array(await file.arrayBuffer())));
   if (state.counts.size && !confirm(`Nạp file mới sẽ XÓA ${state.counts.size} sản phẩm đã đếm và bắt đầu đợt kiểm mới. Tiếp tục?`)) return;
   const catalog = { fileName: file.name, importedAt: Date.now(), products: parsed };
-  // Counts are gone, but some of the kept barcodes may not be in any backup yet.
-  const sinceBackup = Math.min(state.sinceBackup, Object.keys(state.aliases).length);
+  // Counts are gone, but some of the kept barcodes and unlisted products may not be in any backup yet.
+  const sinceBackup = Math.min(state.sinceBackup, Object.keys(state.aliases).length + state.unlisted.length);
   await store.replaceCatalog(catalog, sinceBackup);
   Object.assign(state, { catalog, counts: new Map(), sinceBackup });
   index = buildIndex(parsed);
@@ -438,6 +538,7 @@ async function backup() {
     aliases: state.aliases,
     countMode: state.countMode,
     hideZeroStock: state.hideZeroStock,
+    unlisted: state.unlisted,
   };
   const isDone = await deliver(new File([JSON.stringify(data)], `SaoLuuKiemKe-${stamp()}.json`, { type: "application/json" }));
   if (!isDone) return;
@@ -450,7 +551,7 @@ async function backup() {
 async function restoreBackup(file) {
   const data = store.parseBackup(await file.text());
   const when = new Date(data.savedAt).toLocaleString("vi-VN");
-  if (!confirm(`Khôi phục bản ${when} với ${data.counts.length} sản phẩm đã đếm? Dữ liệu hiện tại (${state.counts.size} đã đếm) sẽ bị thay thế.`)) return;
+  if (!confirm(`Khôi phục bản ${when} với ${data.counts.length} sản phẩm đã đếm? Dữ liệu hiện tại (${state.counts.size} đã đếm, ${state.unlisted.length} hàng chưa có trong danh sách) sẽ bị thay thế.`)) return;
   await store.restore(data);
   Object.assign(state, {
     catalog: data.catalog,
@@ -458,6 +559,7 @@ async function restoreBackup(file) {
     aliases: data.aliases,
     countMode: data.countMode === "lot" ? "lot" : "qty",
     hideZeroStock: Boolean(data.hideZeroStock),
+    unlisted: data.unlisted ?? [],
     sinceBackup: 0,
   });
   index = buildIndex(data.catalog.products);
@@ -499,6 +601,7 @@ onFile("update-file", updateCatalog);
 onFile("welcome-file", importCatalog);
 onFile("restore-file", restoreBackup);
 $("export-button").onclick = () => void report(exportForKiotViet());
+$("unlisted-export").onclick = () => void report(exportUnlisted());
 $("convert-lots-button").onclick = () => void report(convertLotCounts());
 $("backup-button").onclick = () => void report(backup());
 $("backup-reminder-button").onclick = () => void report(backup());
