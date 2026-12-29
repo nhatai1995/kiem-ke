@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildIndex, formatSerial, parseCatalog, parseExpiry } from "../web/js/catalog.js";
-import { buildCount, describeQuantity, exportRows, mergeCounts, summarize, toQuantityCount, zeroCount } from "../web/js/counting.js";
+import { buildCount, describeQuantity, exportRows, mergeCounts, mustRecount, pendingRecheck, planUpdate, summarize, toQuantityCount, zeroCount } from "../web/js/counting.js";
 import { parseBackup } from "../web/js/store.js";
 import { readSheet, writeStockTake } from "../web/js/xlsx.js";
 import { sampleRows } from "./sample.js";
@@ -170,6 +170,50 @@ test("quantity-only export writes total to column B, diff in column I, and added
   assert.deepEqual(rows[3], ["SP3", 10, "", "", "", "", "", "", 3, "8931234567890, 8931234567891"]);
 });
 
+test("an update keeps counts and lists those whose stock, lots or units changed", () => {
+  const catalog = { fileName: "a", importedAt: 5, products };
+  const qty = (code) => [code, { code, at: 10, qty: 1, lots: [] }];
+  const counts = new Map([qty("P1"), qty("P2"), qty("SP3"), qty("SP9"), ["P7", zeroCount(get("P7"), 10)]]);
+  const rows = sampleRows();
+  rows[3][7] = 50; // P1: a box now holds 50
+  rows[4][9] = 3; // P2: same total, other lot stock, but counted without lots
+  rows[4][15] = 4;
+  rows[7][12] = 47009; // P7: a lot counted by lot changed its expiry
+  rows[5][4] = 6; // SP3: sold one
+  const plan = planUpdate(catalog, parseCatalog([...rows.filter((r) => r[0] !== "SP9"), ["MOI", "", "Hàng Mới", 1, 2, "Hộp", "", 1]]), counts);
+  assert.deepEqual(plan, { added: 1, removed: 1, recheck: ["P1", "SP3", "P7"], recount: ["P1"], missing: ["SP9"] });
+
+  const next = { ...catalog, importedAt: 20, recheck: plan.recheck };
+  counts.set("P1", { code: "P1", at: 30, qty: 2, lots: [] });
+  assert.deepEqual(pendingRecheck(next, counts), ["SP3", "P7"]);
+  // Another update with the same data must not lose what still waits.
+  assert.deepEqual(planUpdate(next, products, new Map([qty("SP3")])).recheck, ["SP3"]);
+});
+
+test("a count cannot be confirmed when units changed or a lot in stock was not counted", () => {
+  const p2 = get("P2");
+  const byLot = { code: "P2", at: 1, qty: null, lots: [{ name: "b", exp: 47200, qty: 4 }] };
+  assert.equal(mustRecount(null, p2, byLot), true); // lot C holds 3
+  assert.equal(mustRecount(null, p2, { ...byLot, lots: [...byLot.lots, { name: "C", exp: 47300, qty: 0 }] }), false);
+  assert.equal(mustRecount(null, p2, toQuantityCount(byLot)), false);
+
+  const old = { code: "P1", at: 1, qty: 96, lots: [] };
+  const catalog = { fileName: "a", importedAt: 5, products, recheck: ["P1"], recount: ["P1"] };
+  assert.equal(mustRecount(catalog, get("P1"), old), true);
+  // A later update without changes keeps the reason until the product is counted again.
+  assert.deepEqual(planUpdate(catalog, products, new Map([["P1", old]])).recount, ["P1"]);
+  assert.deepEqual(planUpdate(catalog, products, new Map([["P1", { ...old, at: 9 }]])).recount, []);
+});
+
+test("adding stock leaves a blank lot uncounted instead of zero", () => {
+  const p2 = get("P2");
+  const before = { code: "P2", at: 1, qty: null, lots: [{ name: "B", exp: 47200, qty: 4 }] };
+  const add = (c) => mergeCounts(before, buildCount(p2, input(p2, p2.lots.map((l) => [{ B: "1", C: c }[l.name] ?? ""]), "add"), 2).count);
+  assert.deepEqual(add("").lots, [{ name: "B", exp: 47200, qty: 5 }]);
+  assert.equal(mustRecount(null, p2, add("")), true);
+  assert.equal(mustRecount(null, p2, add("0")), false);
+});
+
 test("rejects files that are not xlsx or not a backup", () => {
   assert.throws(() => readSheet(new Uint8Array([1, 2, 3])), /không phải Excel/);
   assert.throws(() => parseBackup("{"), /sao lưu/);
@@ -180,4 +224,5 @@ test("rejects files that are not xlsx or not a backup", () => {
   assert.deepEqual(parseBackup(JSON.stringify(extended)), extended);
   assert.throws(() => parseBackup(JSON.stringify({ ...base, countMode: "invalid" })), /sao lưu/);
   assert.throws(() => parseBackup(JSON.stringify({ ...base, hideZeroStock: "yes" })), /sao lưu/);
+  assert.throws(() => parseBackup(JSON.stringify({ ...base, catalog: { ...base.catalog, recount: [1] } })), /sao lưu/);
 });

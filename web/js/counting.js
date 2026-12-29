@@ -1,5 +1,6 @@
 // Counting rules. A blank quantity is never silently saved as zero while the system still shows stock.
 /** @typedef {import("./types").Product} Product */
+/** @typedef {import("./types").Catalog} Catalog */
 /** @typedef {import("./types").Count} Count */
 /** @typedef {import("./types").CountMode} CountMode */
 /** @typedef {import("./types").Unit} Unit */
@@ -64,7 +65,9 @@ export function buildCount(product, input, now) {
   if (lots.every((l) => isBlank(l.values))) return { error: "Chưa nhập số lượng lô nào." };
   const forgotten = lots.filter((l) => isBlank(l.values) && (l.isNew || (mode !== "add" && l.stock !== 0)));
   if (forgotten.length) return { error: `Chưa nhập lô ${forgotten.map((l) => l.name).join(", ")}. Nếu đã hết hàng, hãy nhập 0.` };
-  const counted = lots.map((l) => ({ name: l.name.trim(), exp: l.exp, qty: toBase(l.values, product.units) }));
+  // A lot left blank while adding was not looked at, so it must not turn into a counted zero.
+  const entered = mode === "add" ? lots.filter((l) => !isBlank(l.values)) : lots;
+  const counted = entered.map((l) => ({ name: l.name.trim(), exp: l.exp, qty: toBase(l.values, product.units) }));
   return { count: { code: product.code, at: now, qty: null, lots: counted } };
 }
 
@@ -82,6 +85,66 @@ export function mergeCounts(before, extra) {
 export function zeroCount(p, now, countMode = "lot") {
   if (countMode === "qty" || !p.lots.length) return { code: p.code, at: now, qty: 0, lots: [] };
   return { code: p.code, at: now, qty: null, lots: p.lots.map(({ name, exp }) => ({ name, exp, qty: 0 })) };
+}
+
+/** @param {Product} before @param {Product} after */
+function hasUnitChange(before, after) {
+  const baseName = (/** @type {Product} */ p) => p.units[p.units.length - 1].name;
+  return baseName(before) !== baseName(after) || before.units.some((u) => after.units.some((n) => n.name === u.name && n.factor !== u.factor));
+}
+
+/** Whether a count made against the old product data may be wrong for the new data. @param {Count} count @param {Product} before @param {Product} after */
+function isOutdated(count, before, after) {
+  if (before.stock !== after.stock || hasUnitChange(before, after)) return true;
+  if (count.qty !== null) return false;
+  const lots = (/** @type {Product} */ p) => p.lots.filter((l) => l.stock !== 0).map((l) => `${lotKey(l)}|${l.stock}`).sort().join("\n");
+  return lots(before) !== lots(after);
+}
+
+/** Codes still waiting for a new look since the last update. @param {Catalog | null} catalog @param {Map<string, Count>} counts */
+export function pendingRecheck(catalog, counts) {
+  return (catalog?.recheck ?? []).filter((code) => (counts.get(code)?.at ?? Infinity) < (catalog?.importedAt ?? 0));
+}
+
+/**
+ * Whether a waiting count cannot simply be confirmed: its units changed, or a lot in stock was never counted.
+ * @param {Catalog | null} catalog @param {Product} product @param {Count} count
+ */
+export function mustRecount(catalog, product, count) {
+  if (catalog?.recount?.includes(product.code)) return true;
+  if (count.qty !== null) return false;
+  const counted = new Set(count.lots.map(lotKey));
+  return product.lots.some((l) => l.stock !== 0 && !counted.has(lotKey(l)));
+}
+
+/**
+ * Compares the running session with a new product list.
+ * @param {Catalog} catalog @param {Product[]} products @param {Map<string, Count>} counts
+ */
+export function planUpdate(catalog, products, counts) {
+  const before = new Map(catalog.products.map((p) => [p.code, p]));
+  const after = new Map(products.map((p) => [p.code, p]));
+  const waiting = new Set(pendingRecheck(catalog, counts));
+  /** @type {string[]} */
+  const recheck = [];
+  /** @type {string[]} */
+  const recount = [];
+  /** @type {string[]} */
+  const missing = [];
+  for (const [code, count] of counts) {
+    const [old, now] = [before.get(code), after.get(code)];
+    if (!now) missing.push(code);
+    // A product that was gone and came back cannot be compared, so it needs a look too.
+    if (waiting.has(code) || (now && (!old || isOutdated(count, old, now)))) recheck.push(code);
+    if ((waiting.has(code) && catalog.recount?.includes(code)) || (now && (!old || hasUnitChange(old, now)))) recount.push(code);
+  }
+  return {
+    added: products.filter((p) => !before.has(p.code)).length,
+    removed: catalog.products.filter((p) => !after.has(p.code)).length,
+    recheck,
+    recount,
+    missing,
+  };
 }
 
 /** @param {Product[]} products @param {Map<string, Count>} counts */

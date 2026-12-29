@@ -28,6 +28,10 @@ export interface Catalog {
   fileName: string;
   importedAt: number;
   products: Product[];
+  /** Codes whose stock, lots or units changed in an update; settled once counted after `importedAt`. */
+  recheck?: string[];
+  /** The part of `recheck` whose units changed, so the saved base quantity can no longer be trusted. */
+  recount?: string[];
 }
 export interface Count {
   code: string;

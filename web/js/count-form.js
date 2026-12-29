@@ -1,6 +1,6 @@
 // The full-screen form for counting one product.
 import { formatSerial, parseExpiry } from "./catalog.js";
-import { buildCount, describeQuantity, isBlank, mergeCounts, toBase, totalOf } from "./counting.js";
+import { buildCount, describeQuantity, isBlank, lotKey, mergeCounts, toBase, totalOf } from "./counting.js";
 import { $dialog, formatNumber, h, messageOf, signed } from "./dom.js";
 
 /** @typedef {import("./types").Product} Product */
@@ -12,6 +12,7 @@ import { $dialog, formatNumber, h, messageOf, signed } from "./dom.js";
  * @typedef {object} FormOptions
  * @property {Product} product
  * @property {Count | undefined} before
+ * @property {boolean} isWaiting whether the earlier count still needs another look
  * @property {CountMode} defaultCountMode
  * @property {boolean} hasCatalogBarcode
  * @property {() => string[]} getBarcodes
@@ -111,7 +112,7 @@ function showForm(options, mode) {
   const lots = product.lots.map((l) => ({ ...l, isNew: false, values: product.units.map(() => "") }));
   if (mode === "add") {
     for (const l of before?.lots ?? []) {
-      const isKnown = product.lots.some((k) => k.name === l.name && k.exp === l.exp);
+      const isKnown = product.lots.some((k) => lotKey(k) === lotKey(l));
       if (!isKnown) lots.push({ name: l.name, exp: l.exp, stock: 0, isNew: false, values: product.units.map(() => "") });
     }
   }
@@ -216,7 +217,9 @@ function showForm(options, mode) {
     }
     saveButton.toggleAttribute("disabled", true);
     try {
-      await options.onSave(mode === "add" && before ? mergeCounts(before, outcome.count) : outcome.count);
+      const count = mode === "add" && before ? mergeCounts(before, outcome.count) : outcome.count;
+      // Adding more does not check the earlier part, so the old time keeps it in the recheck list.
+      await options.onSave(mode === "add" && before && options.isWaiting ? { ...count, at: before.at } : count);
       close();
     } catch (e) {
       error.textContent = `CHƯA LƯU ĐƯỢC: ${messageOf(e)}`;

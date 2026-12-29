@@ -1,6 +1,6 @@
 import { buildIndex, normalizeId, parseCatalog } from "./catalog.js";
 import { openCountForm } from "./count-form.js";
-import { MAX_TESTED_LOTS, exportRows, summarize, toQuantityCount, totalOf, zeroCount } from "./counting.js";
+import { MAX_TESTED_LOTS, exportRows, mustRecount, pendingRecheck, planUpdate, summarize, toQuantityCount, totalOf, zeroCount } from "./counting.js";
 import { $, $dialog, $input, formatNumber, h, messageOf, signed, toast } from "./dom.js";
 import { setPaused, setupScanner, startOneShotScan, unlockAudio } from "./scanner.js";
 import * as store from "./store.js";
@@ -22,9 +22,17 @@ const state = await store.loadAll().catch((error) => {
 let index = buildIndex(state.catalog?.products ?? []);
 let listView = "uncounted";
 const allProducts = () => state.catalog?.products ?? [];
-const activeProducts = () => (state.hideZeroStock ? allProducts().filter((p) => p.stock !== 0) : allProducts());
-const stockFilter = () => (state.hideZeroStock ? (/** @type {Product} */ p) => p.stock !== 0 : undefined);
-const lotCounts = () => [...state.counts.values()].filter((c) => c.qty === null);
+/** A counted product stays, because an update can bring its stock to 0 and it must still be found and exported. @param {Product} p */
+const isActive = (p) => !state.hideZeroStock || p.stock !== 0 || state.counts.has(p.code);
+const activeProducts = () => allProducts().filter(isActive);
+const waitingProducts = () => pendingRecheck(state.catalog, state.counts).flatMap((code) => index.byCode.get(code) ?? []);
+/** Products whose count cannot be exported before they are counted again. */
+const blockedProducts = () => waitingProducts().filter((p) => mustRecount(state.catalog, p, /** @type {Count} */ (state.counts.get(p.code))));
+/** Counts by lot that may become totals; converting a blocked one would hide the lot that was never counted. */
+function lotCounts() {
+  const blocked = new Set(blockedProducts().map((p) => p.code));
+  return [...state.counts.values()].filter((c) => c.qty === null && !blocked.has(c.code));
+}
 /** @param {string} code */
 const barcodesOf = (code) => Object.entries(state.aliases).filter(([, c]) => c === code).map(([id]) => id);
 /** @param {Product} p */
@@ -62,6 +70,7 @@ function openProduct(product) {
   openCountForm({
     product,
     before: state.counts.get(product.code),
+    isWaiting: pendingRecheck(state.catalog, state.counts).includes(product.code),
     defaultCountMode: state.countMode,
     hasCatalogBarcode: hasCatalogBarcode(product),
     getBarcodes: () => barcodesOf(product.code),
@@ -178,7 +187,7 @@ async function unassign(id, name) {
 assignDialog.addEventListener("close", syncCamera);
 $("assign-close").onclick = () => assignDialog.close();
 $input("assign-search").oninput = () => {
-  const found = index.search($input("assign-search").value, SEARCH_LIMIT, stockFilter());
+  const found = index.search($input("assign-search").value, SEARCH_LIMIT, isActive);
   $("assign-results").replaceChildren(...found.map((p) => productRow(p, stockText(p), () => void report(assign(p)))));
 };
 
@@ -186,7 +195,7 @@ setupScanner((code) => {
   if (!state.catalog || document.querySelector("dialog[open]")) return;
   const product = index.find(code, state.aliases);
   if (product) {
-    if (state.hideZeroStock && product.stock === 0) {
+    if (!isActive(product)) {
       toast(`"${product.name}" có tồn kho = 0 (đang lọc)`);
       return;
     }
@@ -196,7 +205,7 @@ setupScanner((code) => {
 
 function renderCount() {
   $input("hide-zero-stock").checked = state.hideZeroStock;
-  const zeros = allProducts().filter((p) => p.stock === 0).length;
+  const zeros = allProducts().filter((p) => p.stock === 0 && !state.counts.has(p.code)).length;
   $("hide-zero-label").textContent = zeros
     ? `Chỉ kiểm kê hàng có tồn kho (ẩn ${formatNumber(zeros)} mã tồn = 0)`
     : "Chỉ kiểm kê hàng có tồn kho (không có mã tồn = 0)";
@@ -204,11 +213,10 @@ function renderCount() {
   const isSearching = query.trim() !== "";
   $("camera").hidden = isSearching;
   $("search-clear").hidden = !isSearching;
-  const found = index.search(query, SEARCH_LIMIT, stockFilter());
+  const found = index.search(query, SEARCH_LIMIT, isActive);
   const recent = [...state.counts.values()]
     .sort((a, b) => b.at - a.at)
     .flatMap((c) => index.byCode.get(c.code) ?? [])
-    .filter((p) => !state.hideZeroStock || p.stock !== 0)
     .slice(0, RECENT_LIMIT);
   const shown = isSearching ? found : recent;
   $("results-title").textContent = isSearching ? (found.length ? "Kết quả tìm" : "Không tìm thấy sản phẩm") : recent.length ? "Vừa đếm" : "";
@@ -224,8 +232,25 @@ async function markEmpty(p) {
   await saveCount(zeroCount(p, Date.now(), state.countMode));
 }
 
+/** The count was checked again and needs no change. @param {Product} p @param {Count} count */
+const keepCount = (p, count) =>
+  confirm(`Số đã đếm của "${p.name}" vẫn đúng với hàng thực tế trên kệ?`) ? saveCount({ ...count, at: Date.now() }) : undefined;
+
+/** @param {Product} p @param {Count} count */
+function recheckRow(p, count) {
+  if (mustRecount(state.catalog, p, count)) {
+    return productRow(p, `${countedText(p, count)}. Có lô mới hoặc đổi đơn vị.`, () => openProduct(p),
+      h("button.small", { type: "button", onclick: () => openProduct(p) }, "Đếm lại"));
+  }
+  return productRow(p, countedText(p, count), () => openProduct(p),
+    h("button.small", { type: "button", onclick: () => void report(keepCount(p, count)) }, "Vẫn đúng"));
+}
+
 function renderSummary() {
   const s = summarize(activeProducts(), state.counts);
+  const waiting = new Set(pendingRecheck(state.catalog, state.counts));
+  const recheck = s.counted.filter((c) => waiting.has(c.product.code));
+  if (listView === "recheck" && !recheck.length) listView = "counted";
   const countedInStock = s.inStock - s.uncounted.length;
   $("progress-text").textContent = `Đã đếm ${countedInStock}/${s.inStock} sản phẩm còn tồn`;
   const bar = /** @type {HTMLProgressElement} */ ($("progress"));
@@ -235,15 +260,15 @@ function renderSummary() {
     ["Giá trị thừa", `${signed(s.surplus)} đ`],
     ["Giá trị thiếu", `${signed(s.shortage)} đ`],
   ].flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
-  const tabs = { uncounted: `Chưa đếm (${s.uncounted.length})`, different: `Lệch (${s.different.length})`, counted: `Đã đếm (${s.counted.length})` };
+  const tabs = { ...(recheck.length ? { recheck: `Cần xem lại (${recheck.length})` } : {}), uncounted: `Chưa đếm (${s.uncounted.length})`, different: `Lệch (${s.different.length})`, counted: `Đã đếm (${s.counted.length})` };
   $("list-tabs").replaceChildren(...Object.entries(tabs).map(([key, label]) =>
     h("button", { type: "button", "aria-pressed": String(key === listView), onclick: () => { listView = key; renderSummary(); } }, label)));
   const byName = (/** @type {Product} */ a, /** @type {Product} */ b) => a.name.localeCompare(b.name, "vi");
   const rows = listView === "uncounted"
     ? [...s.uncounted].sort(byName).map((p) => productRow(p, stockText(p), () => openProduct(p),
       h("button.small", { type: "button", onclick: () => void report(markEmpty(p)) }, "Hết hàng")))
-    : (listView === "different" ? s.different : s.counted).sort((a, b) => byName(a.product, b.product))
-      .map(({ product, count }) => productRow(product, countedText(product, count), () => openProduct(product)));
+    : ({ different: s.different, recheck }[listView] ?? s.counted).sort((a, b) => byName(a.product, b.product))
+      .map(({ product, count }) => (listView === "recheck" ? recheckRow(product, count) : productRow(product, countedText(product, count), () => openProduct(product))));
   $("summary-list").replaceChildren(...rows);
 }
 
@@ -253,6 +278,9 @@ function renderFiles() {
   $("catalog-info").textContent = c
     ? `${c.fileName}: ${c.products.length} sản phẩm (${inStockCount} có tồn kho), nạp lúc ${new Date(c.importedAt).toLocaleString("vi-VN")}.`
     : "Chưa có danh sách sản phẩm.";
+  const missing = [...state.counts.keys()].filter((code) => !index.byCode.has(code));
+  $("missing-info").hidden = !missing.length;
+  $("missing-info").textContent = `${missing.length} sản phẩm đã đếm không có trong danh sách này nên sẽ không được xuất: ${missing.join(", ")}.`;
   $("export-button").toggleAttribute("disabled", !exportRows(activeProducts(), state.counts).length);
   const byLot = lotCounts();
   const convertBtn = $("convert-lots-button");
@@ -344,6 +372,29 @@ async function importCatalog(file) {
   toast(`Đã nạp ${parsed.length} sản phẩm`);
 }
 
+/** Replaces the product list but keeps the counts. @param {File} file */
+async function updateCatalog(file) {
+  const current = state.catalog;
+  if (!current) return importCatalog(file);
+  const parsed = parseCatalog(readSheet(new Uint8Array(await file.arrayBuffer())));
+  const { added, removed, recheck, recount, missing } = planUpdate(current, parsed, state.counts);
+  const lines = [
+    `Cập nhật danh sách từ ${current.products.length} thành ${parsed.length} sản phẩm (thêm ${added}, bỏ ${removed})?`,
+    `Giữ nguyên ${state.counts.size} sản phẩm đã đếm.`,
+  ];
+  if (recheck.length) lines.push(`${recheck.length} sản phẩm đã đếm có tồn kho, lô hoặc đơn vị thay đổi, cần xem lại.`);
+  if (missing.length) lines.push(`CHÚ Ý: ${missing.length} sản phẩm đã đếm không có trong file mới nên sẽ không được xuất. Hãy kiểm tra xem file có đủ sản phẩm không.`);
+  if (!confirm(lines.join("\n\n"))) return;
+  const catalog = { fileName: file.name, importedAt: Date.now(), products: parsed, recheck, recount };
+  await store.updateCatalog(catalog, state.sinceBackup + 1);
+  Object.assign(state, { catalog, sinceBackup: state.sinceBackup + 1 });
+  index = buildIndex(parsed);
+  if (pendingRecheck(catalog, state.counts).length) listView = "recheck";
+  render();
+  showTab(listView === "recheck" ? "summary" : "count");
+  toast(`Đã cập nhật ${parsed.length} sản phẩm`);
+}
+
 async function convertLotCounts() {
   const byLot = lotCounts();
   if (!byLot.length) return;
@@ -364,6 +415,13 @@ async function exportForKiotViet() {
   const rows = exportRows(activeProducts(), state.counts, state.aliases);
   const { uncounted } = summarize(activeProducts(), state.counts);
   if (uncounted.length && !confirm(`Còn ${uncounted.length} sản phẩm có tồn nhưng chưa đếm. File sẽ không có các sản phẩm này. Vẫn xuất?`)) return;
+  const waiting = waitingProducts();
+  const blocked = blockedProducts();
+  if (blocked.length) {
+    alert(`Chưa xuất được. ${blocked.length} sản phẩm có lô mới hoặc đổi đơn vị sau khi đếm, nếu xuất thì KiotViet sẽ tính sai: ${blocked.map((p) => p.name).join(", ")}. Hãy mở Tổng kết, mục Cần xem lại, rồi đếm lại các sản phẩm này.`);
+    return;
+  }
+  if (waiting.length && !confirm(`Còn ${waiting.length} sản phẩm cần xem lại vì tồn kho, lô hoặc đơn vị đã đổi sau khi đếm (xem ở Tổng kết). Vẫn xuất?`)) return;
   const crowded = rows.filter((r) => r.lots.length > MAX_TESTED_LOTS);
   if (crowded.length) alert(`${crowded.length} sản phẩm có hơn ${MAX_TESTED_LOTS} lô (${crowded.map((r) => r.code).join(", ")}). Hãy kiểm tra kỹ các mã này trên phiếu KiotViet.`);
   await deliver(new File([/** @type {BlobPart} */ (writeStockTake(rows))], `KiemKho-${stamp()}.xlsx`, { type: XLSX_TYPE }));
@@ -437,6 +495,7 @@ $input("hide-zero-stock").onchange = () => {
 };
 for (const id of ["count", "summary", "files"]) $(`nav-${id}`).onclick = () => showTab(id);
 onFile("catalog-file", importCatalog);
+onFile("update-file", updateCatalog);
 onFile("welcome-file", importCatalog);
 onFile("restore-file", restoreBackup);
 $("export-button").onclick = () => void report(exportForKiotViet());

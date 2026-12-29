@@ -20,11 +20,11 @@ export function sampleRows() {
 }
 
 /** Writes rows as a plain workbook so tests exercise the real reader. */
-export function sampleFile() {
+export function sampleFile(rows = sampleRows()) {
   const cell = (v, x, y) => {
     const r = `${columnLetters(x)}${y}`;
     return typeof v === "number" ? `<c r="${r}"><v>${v}</v></c>` : `<c r="${r}" t="inlineStr"><is><t>${v}</t></is></c>`;
   };
-  const data = sampleRows().map((row, i) => `<row r="${i + 1}">${row.map((v, x) => cell(v, x, i + 1)).join("")}</row>`).join("");
+  const data = rows.map((row, i) => `<row r="${i + 1}">${row.map((v, x) => cell(v, x, i + 1)).join("")}</row>`).join("");
   return zipSync({ "xl/worksheets/sheet1.xml": strToU8(`<worksheet><sheetData>${data}</sheetData></worksheet>`) });
 }
