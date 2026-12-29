@@ -25,7 +25,14 @@ const allProducts = () => state.catalog?.products ?? [];
 /** A counted product stays, because an update can bring its stock to 0 and it must still be found and exported. @param {Product} p */
 const isActive = (p) => !state.hideZeroStock || p.stock !== 0 || state.counts.has(p.code);
 const activeProducts = () => allProducts().filter(isActive);
-const lotCounts = () => [...state.counts.values()].filter((c) => c.qty === null);
+const waitingProducts = () => pendingRecheck(state.catalog, state.counts).flatMap((code) => index.byCode.get(code) ?? []);
+/** Products whose count cannot be exported before they are counted again. */
+const blockedProducts = () => waitingProducts().filter((p) => mustRecount(state.catalog, p, /** @type {Count} */ (state.counts.get(p.code))));
+/** Counts by lot that may become totals; converting a blocked one would hide the lot that was never counted. */
+function lotCounts() {
+  const blocked = new Set(blockedProducts().map((p) => p.code));
+  return [...state.counts.values()].filter((c) => c.qty === null && !blocked.has(c.code));
+}
 /** @param {string} code */
 const barcodesOf = (code) => Object.entries(state.aliases).filter(([, c]) => c === code).map(([id]) => id);
 /** @param {Product} p */
@@ -198,7 +205,7 @@ setupScanner((code) => {
 
 function renderCount() {
   $input("hide-zero-stock").checked = state.hideZeroStock;
-  const zeros = allProducts().filter((p) => p.stock === 0).length;
+  const zeros = allProducts().filter((p) => p.stock === 0 && !state.counts.has(p.code)).length;
   $("hide-zero-label").textContent = zeros
     ? `Chỉ kiểm kê hàng có tồn kho (ẩn ${formatNumber(zeros)} mã tồn = 0)`
     : "Chỉ kiểm kê hàng có tồn kho (không có mã tồn = 0)";
@@ -408,8 +415,8 @@ async function exportForKiotViet() {
   const rows = exportRows(activeProducts(), state.counts, state.aliases);
   const { uncounted } = summarize(activeProducts(), state.counts);
   if (uncounted.length && !confirm(`Còn ${uncounted.length} sản phẩm có tồn nhưng chưa đếm. File sẽ không có các sản phẩm này. Vẫn xuất?`)) return;
-  const waiting = pendingRecheck(state.catalog, state.counts).flatMap((code) => index.byCode.get(code) ?? []);
-  const blocked = waiting.filter((p) => mustRecount(state.catalog, p, /** @type {Count} */ (state.counts.get(p.code))));
+  const waiting = waitingProducts();
+  const blocked = blockedProducts();
   if (blocked.length) {
     alert(`Chưa xuất được. ${blocked.length} sản phẩm có lô mới hoặc đổi đơn vị sau khi đếm, nếu xuất thì KiotViet sẽ tính sai: ${blocked.map((p) => p.name).join(", ")}. Hãy mở Tổng kết, mục Cần xem lại, rồi đếm lại các sản phẩm này.`);
     return;

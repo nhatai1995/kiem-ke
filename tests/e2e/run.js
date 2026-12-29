@@ -337,6 +337,8 @@ try {
   assert.equal(await page.getByRole("button", { name: "Vẫn đúng" }).count(), 1);
   await shot("recount");
   await page.click("#nav-files");
+  // Converting to a total would hide the lot that was never counted.
+  assert.equal(await convertBtn.isVisible(), false);
   const refusal = page.waitForEvent("dialog", { predicate: (d) => d.message().startsWith("Chưa xuất được") });
   await page.click("#export-button");
   assert.match((await refusal).message(), /Siro Mẫu/);

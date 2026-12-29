@@ -1,6 +1,6 @@
 // The full-screen form for counting one product.
 import { formatSerial, parseExpiry } from "./catalog.js";
-import { buildCount, describeQuantity, isBlank, mergeCounts, toBase, totalOf } from "./counting.js";
+import { buildCount, describeQuantity, isBlank, lotKey, mergeCounts, toBase, totalOf } from "./counting.js";
 import { $dialog, formatNumber, h, messageOf, signed } from "./dom.js";
 
 /** @typedef {import("./types").Product} Product */
@@ -112,7 +112,7 @@ function showForm(options, mode) {
   const lots = product.lots.map((l) => ({ ...l, isNew: false, values: product.units.map(() => "") }));
   if (mode === "add") {
     for (const l of before?.lots ?? []) {
-      const isKnown = product.lots.some((k) => k.name === l.name && k.exp === l.exp);
+      const isKnown = product.lots.some((k) => lotKey(k) === lotKey(l));
       if (!isKnown) lots.push({ name: l.name, exp: l.exp, stock: 0, isNew: false, values: product.units.map(() => "") });
     }
   }
