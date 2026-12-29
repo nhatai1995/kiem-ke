@@ -1,6 +1,6 @@
 import { buildIndex, normalizeId, parseCatalog } from "./catalog.js";
 import { openCountForm } from "./count-form.js";
-import { MAX_TESTED_LOTS, exportRows, pendingRecheck, planUpdate, summarize, toQuantityCount, totalOf, zeroCount } from "./counting.js";
+import { MAX_TESTED_LOTS, exportRows, mustRecount, pendingRecheck, planUpdate, summarize, toQuantityCount, totalOf, zeroCount } from "./counting.js";
 import { $, $dialog, $input, formatNumber, h, messageOf, signed, toast } from "./dom.js";
 import { setPaused, setupScanner, startOneShotScan, unlockAudio } from "./scanner.js";
 import * as store from "./store.js";
@@ -22,9 +22,9 @@ const state = await store.loadAll().catch((error) => {
 let index = buildIndex(state.catalog?.products ?? []);
 let listView = "uncounted";
 const allProducts = () => state.catalog?.products ?? [];
-// A counted product stays, because an update can bring its stock to 0 and it must still be exported.
-const activeProducts = () => (state.hideZeroStock ? allProducts().filter((p) => p.stock !== 0 || state.counts.has(p.code)) : allProducts());
-const stockFilter = () => (state.hideZeroStock ? (/** @type {Product} */ p) => p.stock !== 0 : undefined);
+/** A counted product stays, because an update can bring its stock to 0 and it must still be found and exported. @param {Product} p */
+const isActive = (p) => !state.hideZeroStock || p.stock !== 0 || state.counts.has(p.code);
+const activeProducts = () => allProducts().filter(isActive);
 const lotCounts = () => [...state.counts.values()].filter((c) => c.qty === null);
 /** @param {string} code */
 const barcodesOf = (code) => Object.entries(state.aliases).filter(([, c]) => c === code).map(([id]) => id);
@@ -63,6 +63,7 @@ function openProduct(product) {
   openCountForm({
     product,
     before: state.counts.get(product.code),
+    isWaiting: pendingRecheck(state.catalog, state.counts).includes(product.code),
     defaultCountMode: state.countMode,
     hasCatalogBarcode: hasCatalogBarcode(product),
     getBarcodes: () => barcodesOf(product.code),
@@ -179,7 +180,7 @@ async function unassign(id, name) {
 assignDialog.addEventListener("close", syncCamera);
 $("assign-close").onclick = () => assignDialog.close();
 $input("assign-search").oninput = () => {
-  const found = index.search($input("assign-search").value, SEARCH_LIMIT, stockFilter());
+  const found = index.search($input("assign-search").value, SEARCH_LIMIT, isActive);
   $("assign-results").replaceChildren(...found.map((p) => productRow(p, stockText(p), () => void report(assign(p)))));
 };
 
@@ -187,7 +188,7 @@ setupScanner((code) => {
   if (!state.catalog || document.querySelector("dialog[open]")) return;
   const product = index.find(code, state.aliases);
   if (product) {
-    if (state.hideZeroStock && product.stock === 0) {
+    if (!isActive(product)) {
       toast(`"${product.name}" có tồn kho = 0 (đang lọc)`);
       return;
     }
@@ -205,11 +206,10 @@ function renderCount() {
   const isSearching = query.trim() !== "";
   $("camera").hidden = isSearching;
   $("search-clear").hidden = !isSearching;
-  const found = index.search(query, SEARCH_LIMIT, stockFilter());
+  const found = index.search(query, SEARCH_LIMIT, isActive);
   const recent = [...state.counts.values()]
     .sort((a, b) => b.at - a.at)
     .flatMap((c) => index.byCode.get(c.code) ?? [])
-    .filter((p) => !state.hideZeroStock || p.stock !== 0)
     .slice(0, RECENT_LIMIT);
   const shown = isSearching ? found : recent;
   $("results-title").textContent = isSearching ? (found.length ? "Kết quả tìm" : "Không tìm thấy sản phẩm") : recent.length ? "Vừa đếm" : "";
@@ -228,6 +228,16 @@ async function markEmpty(p) {
 /** The count was checked again and needs no change. @param {Product} p @param {Count} count */
 const keepCount = (p, count) =>
   confirm(`Số đã đếm của "${p.name}" vẫn đúng với hàng thực tế trên kệ?`) ? saveCount({ ...count, at: Date.now() }) : undefined;
+
+/** @param {Product} p @param {Count} count */
+function recheckRow(p, count) {
+  if (mustRecount(state.catalog, p, count)) {
+    return productRow(p, `${countedText(p, count)}. Có lô mới hoặc đổi đơn vị.`, () => openProduct(p),
+      h("button.small", { type: "button", onclick: () => openProduct(p) }, "Đếm lại"));
+  }
+  return productRow(p, countedText(p, count), () => openProduct(p),
+    h("button.small", { type: "button", onclick: () => void report(keepCount(p, count)) }, "Vẫn đúng"));
+}
 
 function renderSummary() {
   const s = summarize(activeProducts(), state.counts);
@@ -251,8 +261,7 @@ function renderSummary() {
     ? [...s.uncounted].sort(byName).map((p) => productRow(p, stockText(p), () => openProduct(p),
       h("button.small", { type: "button", onclick: () => void report(markEmpty(p)) }, "Hết hàng")))
     : ({ different: s.different, recheck }[listView] ?? s.counted).sort((a, b) => byName(a.product, b.product))
-      .map(({ product, count }) => productRow(product, countedText(product, count), () => openProduct(product),
-        listView === "recheck" ? h("button.small", { type: "button", onclick: () => void report(keepCount(product, count)) }, "Vẫn đúng") : null));
+      .map(({ product, count }) => (listView === "recheck" ? recheckRow(product, count) : productRow(product, countedText(product, count), () => openProduct(product))));
   $("summary-list").replaceChildren(...rows);
 }
 
@@ -361,7 +370,7 @@ async function updateCatalog(file) {
   const current = state.catalog;
   if (!current) return importCatalog(file);
   const parsed = parseCatalog(readSheet(new Uint8Array(await file.arrayBuffer())));
-  const { added, removed, recheck, missing } = planUpdate(current, parsed, state.counts);
+  const { added, removed, recheck, recount, missing } = planUpdate(current, parsed, state.counts);
   const lines = [
     `Cập nhật danh sách từ ${current.products.length} thành ${parsed.length} sản phẩm (thêm ${added}, bỏ ${removed})?`,
     `Giữ nguyên ${state.counts.size} sản phẩm đã đếm.`,
@@ -369,7 +378,7 @@ async function updateCatalog(file) {
   if (recheck.length) lines.push(`${recheck.length} sản phẩm đã đếm có tồn kho, lô hoặc đơn vị thay đổi, cần xem lại.`);
   if (missing.length) lines.push(`CHÚ Ý: ${missing.length} sản phẩm đã đếm không có trong file mới nên sẽ không được xuất. Hãy kiểm tra xem file có đủ sản phẩm không.`);
   if (!confirm(lines.join("\n\n"))) return;
-  const catalog = { fileName: file.name, importedAt: Date.now(), products: parsed, recheck };
+  const catalog = { fileName: file.name, importedAt: Date.now(), products: parsed, recheck, recount };
   await store.updateCatalog(catalog, state.sinceBackup + 1);
   Object.assign(state, { catalog, sinceBackup: state.sinceBackup + 1 });
   index = buildIndex(parsed);
@@ -399,7 +408,12 @@ async function exportForKiotViet() {
   const rows = exportRows(activeProducts(), state.counts, state.aliases);
   const { uncounted } = summarize(activeProducts(), state.counts);
   if (uncounted.length && !confirm(`Còn ${uncounted.length} sản phẩm có tồn nhưng chưa đếm. File sẽ không có các sản phẩm này. Vẫn xuất?`)) return;
-  const waiting = pendingRecheck(state.catalog, state.counts).filter((code) => index.byCode.has(code));
+  const waiting = pendingRecheck(state.catalog, state.counts).flatMap((code) => index.byCode.get(code) ?? []);
+  const blocked = waiting.filter((p) => mustRecount(state.catalog, p, /** @type {Count} */ (state.counts.get(p.code))));
+  if (blocked.length) {
+    alert(`Chưa xuất được. ${blocked.length} sản phẩm có lô mới hoặc đổi đơn vị sau khi đếm, nếu xuất thì KiotViet sẽ tính sai: ${blocked.map((p) => p.name).join(", ")}. Hãy mở Tổng kết, mục Cần xem lại, rồi đếm lại các sản phẩm này.`);
+    return;
+  }
   if (waiting.length && !confirm(`Còn ${waiting.length} sản phẩm cần xem lại vì tồn kho, lô hoặc đơn vị đã đổi sau khi đếm (xem ở Tổng kết). Vẫn xuất?`)) return;
   const crowded = rows.filter((r) => r.lots.length > MAX_TESTED_LOTS);
   if (crowded.length) alert(`${crowded.length} sản phẩm có hơn ${MAX_TESTED_LOTS} lô (${crowded.map((r) => r.code).join(", ")}). Hãy kiểm tra kỹ các mã này trên phiếu KiotViet.`);

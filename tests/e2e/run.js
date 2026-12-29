@@ -325,6 +325,42 @@ try {
   await page.getByRole("button", { name: /^Cần xem lại/ }).waitFor({ state: "hidden" });
   await page.getByRole("button", { name: "Đã đếm (4)" }).waitFor();
 
+  // A lot that appears after counting by lot must be counted before exporting.
+  await page.click("#nav-files");
+  await page.setInputFiles("#restore-file", { name: "b.json", mimeType: "", buffer: saved });
+  await page.getByRole("button", { name: "Đã đếm (4)" }).waitFor();
+  newer.find((r) => r[0] === "P2").splice(4, 1, 12);
+  newer.find((r) => r[0] === "P2").push("D", 47400, 5);
+  await page.click("#nav-files");
+  await page.setInputFiles("#update-file", { name: "lo-moi.xlsx", mimeType: "", buffer: Buffer.from(sampleFile(newer)) });
+  await page.getByRole("button", { name: "Cần xem lại (2)" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Vẫn đúng" }).count(), 1);
+  await shot("recount");
+  await page.click("#nav-files");
+  const refusal = page.waitForEvent("dialog", { predicate: (d) => d.message().startsWith("Chưa xuất được") });
+  await page.click("#export-button");
+  assert.match((await refusal).message(), /Siro Mẫu/);
+  // Adding stock found elsewhere does not settle the earlier count, even for a product whose stock is now 0.
+  await page.click("#nav-count");
+  await page.fill("#search", "bang dinh");
+  await page.locator("#results button").first().click();
+  await dialog.getByRole("button", { name: /^Cộng thêm/ }).click();
+  await dialog.getByLabel("Số lượng, Cuộn").fill("1");
+  await save();
+  await dialog.waitFor({ state: "hidden" });
+  await page.click("#nav-summary");
+  await page.getByRole("button", { name: "Cần xem lại (2)" }).click();
+  await page.locator("#summary-list").getByText("Đếm 7 / tồn 0").waitFor();
+  await page.getByRole("button", { name: "Đếm lại", exact: true }).click();
+  await dialog.getByRole("button", { name: "Đếm lại từ đầu" }).click();
+  await dialog.getByRole("button", { name: "Chỉ theo số lượng" }).click();
+  await dialog.getByLabel("Số lượng, Chai").fill("12");
+  await save();
+  await dialog.waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "Cần xem lại (1)" }).waitFor();
+  await page.click("#nav-files");
+  assert.equal(readSheet(await download("#export-button")).find((r) => r[0] === "P2")[1], 12);
+
   // Assigned barcodes outlive a new product file, so the reminder must too.
   await page.click("#nav-count");
   await page.locator("#results button").first().click();

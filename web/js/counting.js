@@ -85,11 +85,15 @@ export function zeroCount(p, now, countMode = "lot") {
   return { code: p.code, at: now, qty: null, lots: p.lots.map(({ name, exp }) => ({ name, exp, qty: 0 })) };
 }
 
+/** @param {Product} before @param {Product} after */
+function hasUnitChange(before, after) {
+  const baseName = (/** @type {Product} */ p) => p.units[p.units.length - 1].name;
+  return baseName(before) !== baseName(after) || before.units.some((u) => after.units.some((n) => n.name === u.name && n.factor !== u.factor));
+}
+
 /** Whether a count made against the old product data may be wrong for the new data. @param {Count} count @param {Product} before @param {Product} after */
 function isOutdated(count, before, after) {
-  const baseName = (/** @type {Product} */ p) => p.units[p.units.length - 1].name;
-  if (before.stock !== after.stock || baseName(before) !== baseName(after)) return true;
-  if (before.units.some((u) => after.units.some((n) => n.name === u.name && n.factor !== u.factor))) return true;
+  if (before.stock !== after.stock || hasUnitChange(before, after)) return true;
   if (count.qty !== null) return false;
   const lots = (/** @type {Product} */ p) => p.lots.filter((l) => l.stock !== 0).map((l) => `${lotKey(l)}|${l.stock}`).sort().join("\n");
   return lots(before) !== lots(after);
@@ -98,6 +102,17 @@ function isOutdated(count, before, after) {
 /** Codes still waiting for a new look since the last update. @param {Catalog | null} catalog @param {Map<string, Count>} counts */
 export function pendingRecheck(catalog, counts) {
   return (catalog?.recheck ?? []).filter((code) => (counts.get(code)?.at ?? Infinity) < (catalog?.importedAt ?? 0));
+}
+
+/**
+ * Whether a waiting count cannot simply be confirmed: its units changed, or a lot in stock was never counted.
+ * @param {Catalog | null} catalog @param {Product} product @param {Count} count
+ */
+export function mustRecount(catalog, product, count) {
+  if (catalog?.recount?.includes(product.code)) return true;
+  if (count.qty !== null) return false;
+  const counted = new Set(count.lots.map(lotKey));
+  return product.lots.some((l) => l.stock !== 0 && !counted.has(lotKey(l)));
 }
 
 /**
@@ -111,17 +126,21 @@ export function planUpdate(catalog, products, counts) {
   /** @type {string[]} */
   const recheck = [];
   /** @type {string[]} */
+  const recount = [];
+  /** @type {string[]} */
   const missing = [];
   for (const [code, count] of counts) {
     const [old, now] = [before.get(code), after.get(code)];
     if (!now) missing.push(code);
     // A product that was gone and came back cannot be compared, so it needs a look too.
     if (waiting.has(code) || (now && (!old || isOutdated(count, old, now)))) recheck.push(code);
+    if ((waiting.has(code) && catalog.recount?.includes(code)) || (now && (!old || hasUnitChange(old, now)))) recount.push(code);
   }
   return {
     added: products.filter((p) => !before.has(p.code)).length,
     removed: catalog.products.filter((p) => !after.has(p.code)).length,
     recheck,
+    recount,
     missing,
   };
 }
