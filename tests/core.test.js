@@ -3,7 +3,8 @@ import { test } from "node:test";
 import { buildIndex, formatSerial, parseCatalog, parseExpiry } from "../web/js/catalog.js";
 import { buildCount, describeQuantity, exportRows, mergeCounts, mustRecount, pendingRecheck, planUpdate, summarize, toQuantityCount, zeroCount } from "../web/js/counting.js";
 import { parseBackup } from "../web/js/store.js";
-import { readSheet, writeStockTake } from "../web/js/xlsx.js";
+import { draftFrom, putUnlisted, unlistedRows } from "../web/js/unlisted.js";
+import { readSheet, writeStockTake, writeTextTable } from "../web/js/xlsx.js";
 import { sampleRows } from "./sample.js";
 
 const products = parseCatalog(sampleRows());
@@ -214,15 +215,32 @@ test("adding stock leaves a blank lot uncounted instead of zero", () => {
   assert.equal(mustRecount(null, p2, add("0")), false);
 });
 
+test("unlisted products are kept once each and export as text", () => {
+  const entry = (name, barcode = "", note = "") => ({ name, barcode, note, at: 1 });
+  const { list } = putUnlisted([], entry(" Kem & <Mẫu> ", "0000000000017", "3 hộp"), null);
+  assert.match(putUnlisted(list, entry("Tên khác", list[0].barcode), null).error, /đã được lưu/);
+  assert.match(putUnlisted(list, entry(" "), null).error, /Hãy nhập/);
+  const two = putUnlisted(list, entry("Dầu Gió Mẫu"), null).list;
+  assert.match(putUnlisted(two, entry("dau gio mau"), null).error, /đã được lưu/);
+  const edited = putUnlisted(two, { ...two[1], note: "kệ 2" }, two[1]).list;
+  assert.deepEqual(edited.map((e) => e.note), ["3 hộp", "kệ 2"]);
+  const rows = readSheet(writeTextTable(unlistedRows(edited)));
+  assert.deepEqual(rows.map((r) => r.slice(0, 3)), [
+    ["Tên sản phẩm", "Mã vạch", "Số lượng, ghi chú"], ["Kem & <Mẫu>", list[0].barcode, "3 hộp"], ["Dầu Gió Mẫu", "", "kệ 2"],
+  ]);
+  assert.deepEqual([draftFrom(" 2000000000053 "), draftFrom("dầu gió")], [{ barcode: "2000000000053", name: "" }, { barcode: "", name: "dầu gió" }]);
+});
+
 test("rejects files that are not xlsx or not a backup", () => {
   assert.throws(() => readSheet(new Uint8Array([1, 2, 3])), /không phải Excel/);
   assert.throws(() => parseBackup("{"), /sao lưu/);
   assert.throws(() => parseBackup('{"app":"kiem-ke","version":1}'), /sao lưu/);
   const base = { app: "kiem-ke", version: 1, savedAt: 1, aliases: { 1: "P1" }, counts: [zeroCount(get("P2"), 1)], catalog: { fileName: "a", importedAt: 1, products } };
   assert.deepEqual(parseBackup(JSON.stringify(base)), base);
-  const extended = { ...base, countMode: "lot", hideZeroStock: true };
+  const extended = { ...base, countMode: "lot", hideZeroStock: true, unlisted: [{ barcode: "", name: "Dầu Gió Mẫu", note: "", at: 1 }] };
   assert.deepEqual(parseBackup(JSON.stringify(extended)), extended);
   assert.throws(() => parseBackup(JSON.stringify({ ...base, countMode: "invalid" })), /sao lưu/);
   assert.throws(() => parseBackup(JSON.stringify({ ...base, hideZeroStock: "yes" })), /sao lưu/);
+  assert.throws(() => parseBackup(JSON.stringify({ ...base, unlisted: [{ name: "x" }] })), /sao lưu/);
   assert.throws(() => parseBackup(JSON.stringify({ ...base, catalog: { ...base.catalog, recount: [1] } })), /sao lưu/);
 });

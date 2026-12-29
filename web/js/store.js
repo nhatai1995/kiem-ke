@@ -3,6 +3,7 @@
 /** @typedef {import("./types").Count} Count */
 /** @typedef {import("./types").CountMode} CountMode */
 /** @typedef {import("./types").Backup} Backup */
+/** @typedef {import("./types").Unlisted} Unlisted */
 
 /** @type {Promise<IDBDatabase> | null} */
 let opening = null;
@@ -55,11 +56,12 @@ const result = (request) =>
 
 export async function loadAll() {
   const tx = (await openDb()).transaction(["meta", "counts", "aliases"]);
-  const [catalog, sinceBackup, countMode, hideZeroStock, counts, aliasKeys, aliasCodes] = await Promise.all([
+  const [catalog, sinceBackup, countMode, hideZeroStock, unlisted, counts, aliasKeys, aliasCodes] = await Promise.all([
     result(tx.objectStore("meta").get("catalog")),
     result(tx.objectStore("meta").get("sinceBackup")),
     result(tx.objectStore("meta").get("countMode")),
     result(tx.objectStore("meta").get("hideZeroStock")),
+    result(tx.objectStore("meta").get("unlisted")),
     result(tx.objectStore("counts").getAll()),
     result(tx.objectStore("aliases").getAllKeys()),
     result(tx.objectStore("aliases").getAll()),
@@ -69,6 +71,7 @@ export async function loadAll() {
     sinceBackup: Number(sinceBackup ?? 0),
     countMode: /** @type {CountMode} */ (countMode === "lot" ? "lot" : "qty"),
     hideZeroStock: Boolean(hideZeroStock),
+    unlisted: /** @type {Unlisted[]} */ (unlisted ?? []),
     counts: new Map(/** @type {Count[]} */ (counts).map((c) => [c.code, c])),
     aliases: /** @type {Record<string, string>} */ (Object.fromEntries(aliasKeys.map((k, i) => [String(k), aliasCodes[i]]))),
   };
@@ -100,6 +103,13 @@ export const setAlias = (id, code, sinceBackup) =>
   write((store) => {
     if (code === null) store("aliases").delete(id);
     else store("aliases").put(code, id);
+    store("meta").put(sinceBackup, "sinceBackup");
+  });
+
+/** @param {Unlisted[]} list @param {number} sinceBackup */
+export const saveUnlisted = (list, sinceBackup) =>
+  write((store) => {
+    store("meta").put(list, "unlisted");
     store("meta").put(sinceBackup, "sinceBackup");
   });
 
@@ -135,6 +145,7 @@ export const restore = (backup) =>
     store("meta").put(0, "sinceBackup");
     store("meta").put(backup.countMode === "lot" ? "lot" : "qty", "countMode");
     store("meta").put(Boolean(backup.hideZeroStock), "hideZeroStock");
+    store("meta").put(backup.unlisted ?? [], "unlisted");
     for (const c of backup.counts) store("counts").put(c, c.code);
     for (const [id, code] of Object.entries(backup.aliases)) store("aliases").put(code, id);
   });
@@ -160,6 +171,7 @@ export function parseBackup(text) {
     isObject(data) && data.app === "kiem-ke" && data.version === 1 && isNumber(data.savedAt) &&
     (data.countMode === undefined || data.countMode === "qty" || data.countMode === "lot") &&
     (data.hideZeroStock === undefined || typeof data.hideZeroStock === "boolean") &&
+    (data.unlisted === undefined || isListOf(data.unlisted, (u) => isText(u.barcode) && isText(u.name) && isText(u.note) && isNumber(u.at))) &&
     isObject(data.aliases) && Object.values(data.aliases).every(isText) &&
     isListOf(data.counts, (c) =>
       isText(c.code) && isNumber(c.at) && (c.qty === null || isNumber(c.qty)) &&
