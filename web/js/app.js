@@ -1,6 +1,6 @@
 import { buildIndex, normalizeId, parseCatalog } from "./catalog.js";
 import { openCountForm } from "./count-form.js";
-import { MAX_TESTED_LOTS, exportRows, summarize, totalOf, zeroCount } from "./counting.js";
+import { MAX_TESTED_LOTS, exportRows, summarize, toQuantityCount, totalOf, zeroCount } from "./counting.js";
 import { $, $dialog, $input, formatNumber, h, messageOf, signed, toast } from "./dom.js";
 import { setPaused, setupScanner } from "./scanner.js";
 import * as store from "./store.js";
@@ -8,6 +8,7 @@ import { readSheet, writeStockTake } from "./xlsx.js";
 
 /** @typedef {import("./types").Product} Product */
 /** @typedef {import("./types").Count} Count */
+/** @typedef {import("./types").CountMode} CountMode */
 
 const SEARCH_LIMIT = 30;
 const RECENT_LIMIT = 8;
@@ -20,7 +21,10 @@ const state = await store.loadAll().catch((error) => {
 });
 let index = buildIndex(state.catalog?.products ?? []);
 let listView = "uncounted";
-const products = () => state.catalog?.products ?? [];
+const allProducts = () => state.catalog?.products ?? [];
+const activeProducts = () => (state.hideZeroStock ? allProducts().filter((p) => p.stock !== 0) : allProducts());
+const stockFilter = () => (state.hideZeroStock ? (/** @type {Product} */ p) => p.stock !== 0 : undefined);
+const lotCounts = () => [...state.counts.values()].filter((c) => c.qty === null);
 
 /** @param {unknown} promise */
 const report = (promise) => Promise.resolve(promise).catch((error) => alert(messageOf(error)));
@@ -54,6 +58,7 @@ function openProduct(product) {
   openCountForm({
     product,
     before: state.counts.get(product.code),
+    defaultCountMode: state.countMode,
     onSave: async (count) => {
       await saveCount(count);
       $input("search").value = "";
@@ -108,25 +113,39 @@ async function unassign(id, name) {
 assignDialog.addEventListener("close", syncCamera);
 $("assign-close").onclick = () => assignDialog.close();
 $input("assign-search").oninput = () => {
-  const found = index.search($input("assign-search").value, SEARCH_LIMIT);
+  const found = index.search($input("assign-search").value, SEARCH_LIMIT, stockFilter());
   $("assign-results").replaceChildren(...found.map((p) => productRow(p, stockText(p), () => void report(assign(p)))));
 };
 
 setupScanner((code) => {
   if (!state.catalog || document.querySelector("dialog[open]")) return;
   const product = index.find(code, state.aliases);
-  if (product) openProduct(product);
-  else openAssign(code);
+  if (product) {
+    if (state.hideZeroStock && product.stock === 0) {
+      toast(`"${product.name}" có tồn kho = 0 (đang lọc)`);
+      return;
+    }
+    openProduct(product);
+  } else openAssign(code);
 });
 
 function renderCount() {
+  $input("hide-zero-stock").checked = state.hideZeroStock;
+  const zeros = allProducts().filter((p) => p.stock === 0).length;
+  $("hide-zero-label").textContent = zeros
+    ? `Chỉ kiểm kê hàng có tồn kho (ẩn ${formatNumber(zeros)} mã tồn = 0)`
+    : "Chỉ kiểm kê hàng có tồn kho (không có mã tồn = 0)";
   const query = $input("search").value;
   const isSearching = query.trim() !== "";
   $("camera").hidden = isSearching;
   $("search-clear").hidden = !isSearching;
-  const found = index.search(query, SEARCH_LIMIT);
-  const recent = [...state.counts.values()].sort((a, b) => b.at - a.at).slice(0, RECENT_LIMIT);
-  const shown = isSearching ? found : recent.flatMap((c) => index.byCode.get(c.code) ?? []);
+  const found = index.search(query, SEARCH_LIMIT, stockFilter());
+  const recent = [...state.counts.values()]
+    .sort((a, b) => b.at - a.at)
+    .flatMap((c) => index.byCode.get(c.code) ?? [])
+    .filter((p) => !state.hideZeroStock || p.stock !== 0)
+    .slice(0, RECENT_LIMIT);
+  const shown = isSearching ? found : recent;
   $("results-title").textContent = isSearching ? (found.length ? "Kết quả tìm" : "Không tìm thấy sản phẩm") : recent.length ? "Vừa đếm" : "";
   $("results").replaceChildren(...shown.map((p) => {
     const count = state.counts.get(p.code);
@@ -137,11 +156,11 @@ function renderCount() {
 /** @param {Product} p */
 async function markEmpty(p) {
   if (!confirm(`Xác nhận "${p.name}" đã hết hàng, số lượng thực tế là 0?`)) return;
-  await saveCount(zeroCount(p, Date.now()));
+  await saveCount(zeroCount(p, Date.now(), state.countMode));
 }
 
 function renderSummary() {
-  const s = summarize(products(), state.counts);
+  const s = summarize(activeProducts(), state.counts);
   const countedInStock = s.inStock - s.uncounted.length;
   $("progress-text").textContent = `Đã đếm ${countedInStock}/${s.inStock} sản phẩm còn tồn`;
   const bar = /** @type {HTMLProgressElement} */ ($("progress"));
@@ -165,10 +184,15 @@ function renderSummary() {
 
 function renderFiles() {
   const c = state.catalog;
+  const inStockCount = c ? c.products.filter((p) => p.stock !== 0).length : 0;
   $("catalog-info").textContent = c
-    ? `${c.fileName}: ${c.products.length} sản phẩm, nạp lúc ${new Date(c.importedAt).toLocaleString("vi-VN")}.`
+    ? `${c.fileName}: ${c.products.length} sản phẩm (${inStockCount} có tồn kho), nạp lúc ${new Date(c.importedAt).toLocaleString("vi-VN")}.`
     : "Chưa có danh sách sản phẩm.";
-  $("export-button").toggleAttribute("disabled", !state.counts.size);
+  $("export-button").toggleAttribute("disabled", !exportRows(activeProducts(), state.counts).length);
+  const byLot = lotCounts();
+  const convertBtn = $("convert-lots-button");
+  convertBtn.hidden = !byLot.length;
+  if (byLot.length) convertBtn.textContent = `Chuyển ${formatNumber(byLot.length)} sản phẩm đã đếm theo lô sang chỉ theo số lượng`;
   $("backup-button").toggleAttribute("disabled", !c);
   $("backup-info").textContent = state.sinceBackup ? `${state.sinceBackup} thay đổi chưa sao lưu.` : "Mọi thứ đã sao lưu.";
   const aliases = Object.entries(state.aliases);
@@ -185,6 +209,9 @@ function render() {
   $("welcome").hidden = hasCatalog;
   $("counting").hidden = !hasCatalog;
   $("backup-reminder").hidden = state.sinceBackup < BACKUP_EVERY;
+  for (const btn of document.querySelectorAll("[data-count-mode]")) {
+    btn.setAttribute("aria-pressed", String(btn.getAttribute("data-count-mode") === state.countMode));
+  }
   renderCount();
   renderSummary();
   renderFiles();
@@ -252,9 +279,25 @@ async function importCatalog(file) {
   toast(`Đã nạp ${parsed.length} sản phẩm`);
 }
 
+async function convertLotCounts() {
+  const byLot = lotCounts();
+  if (!byLot.length) return;
+  if (!confirm(`Chuyển ${byLot.length} sản phẩm đã đếm theo lô sang chỉ theo số lượng? Tổng số lượng đã đếm được giữ nguyên, chi tiết từng lô sẽ bị bỏ.`)) return;
+  const converted = byLot.map(toQuantityCount);
+  await store.saveCounts(converted, state.sinceBackup + converted.length);
+  if (state.countMode !== "qty") {
+    await store.setCountMode("qty");
+    state.countMode = "qty";
+  }
+  state.sinceBackup += converted.length;
+  for (const c of converted) state.counts.set(c.code, c);
+  render();
+  toast(`Đã chuyển ${converted.length} sản phẩm sang chỉ theo số lượng`);
+}
+
 async function exportForKiotViet() {
-  const rows = exportRows(products(), state.counts);
-  const { uncounted } = summarize(products(), state.counts);
+  const rows = exportRows(activeProducts(), state.counts);
+  const { uncounted } = summarize(activeProducts(), state.counts);
   if (uncounted.length && !confirm(`Còn ${uncounted.length} sản phẩm có tồn nhưng chưa đếm. File sẽ không có các sản phẩm này. Vẫn xuất?`)) return;
   const crowded = rows.filter((r) => r.lots.length > MAX_TESTED_LOTS);
   if (crowded.length) alert(`${crowded.length} sản phẩm có hơn ${MAX_TESTED_LOTS} lô (${crowded.map((r) => r.code).join(", ")}). Hãy kiểm tra kỹ các mã này trên phiếu KiotViet.`);
@@ -263,7 +306,16 @@ async function exportForKiotViet() {
 
 async function backup() {
   if (!state.catalog) return;
-  const data = { app: "kiem-ke", version: 1, savedAt: Date.now(), catalog: state.catalog, counts: [...state.counts.values()], aliases: state.aliases };
+  const data = {
+    app: "kiem-ke",
+    version: 1,
+    savedAt: Date.now(),
+    catalog: state.catalog,
+    counts: [...state.counts.values()],
+    aliases: state.aliases,
+    countMode: state.countMode,
+    hideZeroStock: state.hideZeroStock,
+  };
   const isDone = await deliver(new File([JSON.stringify(data)], `SaoLuuKiemKe-${stamp()}.json`, { type: "application/json" }));
   if (!isDone) return;
   await store.markBackedUp();
@@ -277,7 +329,14 @@ async function restoreBackup(file) {
   const when = new Date(data.savedAt).toLocaleString("vi-VN");
   if (!confirm(`Khôi phục bản ${when} với ${data.counts.length} sản phẩm đã đếm? Dữ liệu hiện tại (${state.counts.size} đã đếm) sẽ bị thay thế.`)) return;
   await store.restore(data);
-  Object.assign(state, { catalog: data.catalog, counts: new Map(data.counts.map((c) => [c.code, c])), aliases: data.aliases, sinceBackup: 0 });
+  Object.assign(state, {
+    catalog: data.catalog,
+    counts: new Map(data.counts.map((c) => [c.code, c])),
+    aliases: data.aliases,
+    countMode: data.countMode === "lot" ? "lot" : "qty",
+    hideZeroStock: Boolean(data.hideZeroStock),
+    sinceBackup: 0,
+  });
   index = buildIndex(data.catalog.products);
   render();
   showTab("summary");
@@ -298,11 +357,25 @@ $("search-clear").onclick = () => {
   $input("search").value = "";
   renderCount();
 };
+for (const btn of document.querySelectorAll("[data-count-mode]")) {
+  btn.addEventListener("click", () => {
+    const mode = /** @type {CountMode} */ (btn.getAttribute("data-count-mode") === "lot" ? "lot" : "qty");
+    state.countMode = mode;
+    render();
+    void report(store.setCountMode(mode));
+  });
+}
+$input("hide-zero-stock").onchange = () => {
+  state.hideZeroStock = $input("hide-zero-stock").checked;
+  render();
+  void report(store.setHideZeroStock(state.hideZeroStock));
+};
 for (const id of ["count", "summary", "files"]) $(`nav-${id}`).onclick = () => showTab(id);
 onFile("catalog-file", importCatalog);
 onFile("welcome-file", importCatalog);
 onFile("restore-file", restoreBackup);
 $("export-button").onclick = () => void report(exportForKiotViet());
+$("convert-lots-button").onclick = () => void report(convertLotCounts());
 $("backup-button").onclick = () => void report(backup());
 $("backup-reminder-button").onclick = () => void report(backup());
 

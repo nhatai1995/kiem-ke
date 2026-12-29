@@ -2,7 +2,7 @@
 /** @typedef {import("./types").Product} Product */
 /** @typedef {import("./types").CellValue} CellValue */
 
-const REQUIRED = ["Mã hàng", "Mã vạch", "Tên hàng", "Giá vốn", "Tồn kho", "ĐVT", "Mã ĐVT Cơ bản", "Quy đổi", "Lô 1", "Hạn sử dụng 1", "Tồn 1"];
+const REQUIRED = ["Mã hàng", "Mã vạch", "Tên hàng", "Giá vốn", "Tồn kho", "ĐVT", "Mã ĐVT Cơ bản", "Quy đổi"];
 const EXCEL_EPOCH = Date.UTC(1899, 11, 30);
 const DAY_MS = 86400000;
 
@@ -123,14 +123,14 @@ export function buildIndex(products) {
       const key = normalizeId(id);
       return byId.get(key) ?? byCode.get(aliases[key] ?? "");
     },
-    /** @param {string} query @param {number} limit */
-    search(query, limit) {
+    /** @param {string} query @param {number} limit @param {(p: Product) => boolean} [predicate] */
+    search(query, limit, predicate) {
       const words = plainText(query).split(/\s+/).filter(Boolean);
       if (!words.length) return [];
       const phrase = words.join(" ");
       const rank = (/** @type {string} */ name) => (name.startsWith(phrase) ? 0 : name.includes(phrase) ? 1 : 2);
       return searchable
-        .filter((s) => words.every((w) => s.all.includes(w)))
+        .filter((s) => (!predicate || predicate(s.product)) && words.every((w) => s.all.includes(w)))
         .sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name))
         .slice(0, limit)
         .map((s) => s.product);

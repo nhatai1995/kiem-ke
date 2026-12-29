@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildIndex, formatSerial, parseCatalog, parseExpiry } from "../web/js/catalog.js";
-import { buildCount, describeQuantity, exportRows, mergeCounts, summarize, zeroCount } from "../web/js/counting.js";
+import { buildCount, describeQuantity, exportRows, mergeCounts, summarize, toQuantityCount, zeroCount } from "../web/js/counting.js";
 import { parseBackup } from "../web/js/store.js";
 import { readSheet, writeStockTake } from "../web/js/xlsx.js";
 import { sampleRows } from "./sample.js";
@@ -100,27 +100,81 @@ test("export keeps every lot that has stock, even when more than six lots", () =
   const [row] = exportRows(products, new Map([["P7", count]]));
   assert.deepEqual(row.lots.map((l) => l.name), ["L2", "L3", "L4", "L5", "L6", "NEW"]);
   assert.equal(row.qty, null);
+  assert.equal(row.diff, -2);
 });
 
 test("export leaves out uncounted products and gives a quantity when no lot remains", () => {
   const count = { code: "SP9", at: 1, qty: null, lots: [{ name: "X", exp: 48000, qty: 0 }] };
-  assert.deepEqual(exportRows(products, new Map([["SP9", count]])), [{ code: "SP9", qty: 0, lots: [] }]);
+  assert.deepEqual(exportRows(products, new Map([["SP9", count]])), [{ code: "SP9", qty: 0, lots: [], diff: 0 }]);
 });
 
-test("written file reads back exactly, with escaped lot names", () => {
+test("written file reads back exactly, with escaped lot names and diff column", () => {
   const rows = readSheet(writeStockTake([
-    { code: "SP3", qty: 7, lots: [] },
-    { code: "P2", qty: null, lots: ["A&<\"1", "007", "C"].map((name, i) => ({ name, exp: 47515 + i, qty: i })) },
+    { code: "SP3", qty: 7, lots: [], diff: 0 },
+    { code: "P2", qty: null, lots: ["A&<\"1", "007", "C"].map((name, i) => ({ name, exp: 47515 + i, qty: i })), diff: -4 },
   ]));
-  assert.equal(rows[0].length, 11);
+  assert.equal(rows[0].length, 12);
+  assert.equal(rows[0][11], "Chênh lệch");
   assert.deepEqual(rows[1].slice(0, 3), ["SP3", 7, ""]);
-  assert.deepEqual(rows[2], ["P2", "", "A&<\"1", 47515, 0, "007", 47516, 1, "C", 47517, 2]);
+  assert.equal(rows[1][11], 0);
+  assert.deepEqual(rows[2], ["P2", "", "A&<\"1", 47515, 0, "007", 47516, 1, "C", 47517, 2, -4]);
+});
+
+test("parses catalogs without lot columns", () => {
+  const plainRows = [
+    ["Mã hàng", "Mã vạch", "Tên hàng", "Giá vốn", "Tồn kho", "ĐVT", "Mã ĐVT Cơ bản", "Quy đổi"],
+    ["SP1", "111", "Hàng Mẫu", 1000, 5, "Hộp", "", 1],
+  ];
+  const parsed = parseCatalog(plainRows);
+  assert.equal(parsed.length, 1);
+  assert.deepEqual(parsed[0].lots, []);
+  assert.equal(parsed[0].stock, 5);
+});
+
+test("filters search results before applying the limit", () => {
+  const withStock = index.search("mau", 1, (p) => p.stock !== 0);
+  assert.deepEqual(withStock.map((p) => p.code), ["P2"]);
+  assert.deepEqual(index.search("gac", 5, (p) => p.stock !== 0), []);
+});
+
+test("supports quantity-only zero counts and rejects mixing qty and lot passes", () => {
+  const p2 = get("P2");
+  assert.deepEqual(zeroCount(p2, 42, "qty"), { code: "P2", at: 42, qty: 0, lots: [] });
+  assert.throws(() => mergeCounts({ code: "P2", at: 1, qty: 0, lots: [] }, zeroCount(p2, 2, "lot")), /Đếm lại/);
+  assert.throws(() => mergeCounts(zeroCount(p2, 1, "lot"), { code: "P2", at: 2, qty: 3, lots: [] }), /Đếm lại/);
+});
+
+test("converts lot-based counts into quantity-only counts while keeping totals", () => {
+  const lotCount = { code: "P2", at: 99, qty: null, lots: [{ name: "A", exp: 47100, qty: 2 }, { name: "B", exp: 47200, qty: 5 }] };
+  assert.deepEqual(toQuantityCount(lotCount), { code: "P2", at: 99, qty: 7, lots: [] });
+});
+
+test("summary matches quantity-only counts by total even for multi-lot products", () => {
+  const s = summarize(products, new Map([["P2", { code: "P2", at: 1, qty: 7, lots: [] }]]));
+  assert.deepEqual(s.different, []);
+});
+
+test("quantity-only export writes total to column B, leaves lot columns blank, and puts diff in column I", () => {
+  const rows = readSheet(writeStockTake(exportRows(products, new Map([
+    ["P1", { code: "P1", at: 1, qty: 180, lots: [] }],
+    ["P2", { code: "P2", at: 1, qty: 7, lots: [] }],
+    ["SP3", { code: "SP3", at: 1, qty: 10, lots: [] }],
+  ]))));
+  assert.equal(rows[0].length, 9);
+  assert.equal(rows[0][8], "Chênh lệch");
+  assert.deepEqual(rows[1], ["P1", 180, "", "", "", "", "", "", -12]);
+  assert.deepEqual(rows[2], ["P2", 7, "", "", "", "", "", "", 0]);
+  assert.deepEqual(rows[3], ["SP3", 10, "", "", "", "", "", "", 3]);
 });
 
 test("rejects files that are not xlsx or not a backup", () => {
   assert.throws(() => readSheet(new Uint8Array([1, 2, 3])), /không phải Excel/);
   assert.throws(() => parseBackup("{"), /sao lưu/);
   assert.throws(() => parseBackup('{"app":"kiem-ke","version":1}'), /sao lưu/);
-  const good = { app: "kiem-ke", version: 1, savedAt: 1, aliases: { 1: "P1" }, counts: [zeroCount(get("P2"), 1)], catalog: { fileName: "a", importedAt: 1, products } };
-  assert.deepEqual(parseBackup(JSON.stringify(good)), good);
+  const base = { app: "kiem-ke", version: 1, savedAt: 1, aliases: { 1: "P1" }, counts: [zeroCount(get("P2"), 1)], catalog: { fileName: "a", importedAt: 1, products } };
+  assert.deepEqual(parseBackup(JSON.stringify(base)), base);
+  const extended = { ...base, countMode: "lot", hideZeroStock: true };
+  assert.deepEqual(parseBackup(JSON.stringify(extended)), extended);
+  assert.throws(() => parseBackup(JSON.stringify({ ...base, countMode: "invalid" })), /sao lưu/);
+  assert.throws(() => parseBackup(JSON.stringify({ ...base, hideZeroStock: "yes" })), /sao lưu/);
 });

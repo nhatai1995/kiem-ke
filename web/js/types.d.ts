@@ -36,6 +36,7 @@ export interface Count {
   qty: number | null;
   lots: CountedLot[];
 }
+export type CountMode = "qty" | "lot";
 export interface Backup {
   app: "kiem-ke";
   version: 1;
@@ -43,6 +44,8 @@ export interface Backup {
   catalog: Catalog;
   counts: Count[];
   aliases: Record<string, string>;
+  countMode?: CountMode;
+  hideZeroStock?: boolean;
 }
 export interface LotInput extends Lot {
   stock: number;

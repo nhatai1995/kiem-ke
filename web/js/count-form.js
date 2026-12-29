@@ -5,12 +5,14 @@ import { $dialog, formatNumber, h, messageOf, signed } from "./dom.js";
 
 /** @typedef {import("./types").Product} Product */
 /** @typedef {import("./types").Count} Count */
+/** @typedef {import("./types").CountMode} CountMode */
 /** @typedef {import("./types").LotInput} LotInput */
 /** @typedef {import("./types").Mode} Mode */
 /**
  * @typedef {object} FormOptions
  * @property {Product} product
  * @property {Count | undefined} before
+ * @property {CountMode} defaultCountMode
  * @property {(count: Count) => Promise<void>} onSave
  * @property {() => Promise<void>} onDelete
  */
@@ -89,15 +91,23 @@ function showForm(options, mode) {
       if (!isKnown) lots.push({ name: l.name, exp: l.exp, stock: 0, isNew: false, values: product.units.map(() => "") });
     }
   }
+  const canUseLots = product.lots.length > 0 || (before?.lots.length ?? 0) > 0 || product.stock === 0;
+  /** @type {CountMode} */
+  let activeMode = mode === "add" && before ? (before.qty === null ? "lot" : "qty") : canUseLots ? options.defaultCountMode : "qty";
+  const activeLots = () => (activeMode === "lot" ? lots : []);
   const plain = product.units.map(() => "");
   const summary = h("p.total", { "aria-live": "polite" });
   const error = h("p.error", { role: "alert" });
   const list = h("div.stack");
+  const qtyButton = h("button", { type: "button", "aria-pressed": "false", onclick: () => { activeMode = "qty"; render(); } }, "Chỉ theo số lượng");
+  const lotButton = h("button", { type: "button", "aria-pressed": "false", onclick: () => { activeMode = "lot"; render(); } }, "Theo lô");
+  const modeSwitch = mode !== "add" && canUseLots ? h("div.segments", { role: "group", "aria-label": "Cách đếm sản phẩm này" }, qtyButton, lotButton) : null;
 
   const refresh = () => {
-    const total = lots.length ? lots.reduce((s, l) => s + toBase(l.values, product.units), 0) : toBase(plain, product.units);
-    const hasInput = [plain, ...lots.map((l) => l.values)].some((v) => !isBlank(v));
-    isDirty = hasInput || lots.some((l) => l.isNew);
+    const currentLots = activeLots();
+    const total = currentLots.length ? currentLots.reduce((s, l) => s + toBase(l.values, product.units), 0) : toBase(plain, product.units);
+    const hasInput = currentLots.length ? currentLots.some((l) => !isBlank(l.values)) : !isBlank(plain);
+    isDirty = hasInput || (activeMode === "lot" && lots.some((l) => l.isNew));
     error.textContent = "";
     const all = total + (mode === "add" && before ? totalOf(before) : 0);
     summary.textContent = hasInput ? `Tổng ${quantityText(all, product)}, lệch ${signed(all - product.stock)}` : `Tồn hệ thống ${quantityText(product.stock, product)}`;
@@ -139,7 +149,22 @@ function showForm(options, mode) {
       quantityInputs(lot.values, `Lô ${lot.name}`));
   };
 
+  // Stock without any lot means KiotViet does not track lots for this product.
+  const canAddLot = canUseLots && !(mode === "add" && before && before.qty !== null);
+  const newLotSection = canAddLot ? newLotForm(product, (lot) => { lots.push(lot); render(); }) : null;
+
   const render = () => {
+    qtyButton.setAttribute("aria-pressed", String(activeMode === "qty"));
+    lotButton.setAttribute("aria-pressed", String(activeMode === "lot"));
+    if (newLotSection) newLotSection.hidden = activeMode !== "lot";
+    if (activeMode === "qty") {
+      const matches = h("button.small", { type: "button", onclick: () => { fill(plain, product.stock); render(); } }, `Đúng ${formatNumber(product.stock)}`);
+      list.replaceChildren(h("section.lot", {},
+        h("div.lot-head", {}, h("strong", {}, "Số lượng"), mode !== "add" && product.stock >= 0 ? matches : null),
+        quantityInputs(plain, "Số lượng")));
+      refresh();
+      return;
+    }
     const hidden = isShowingEmpty ? [] : lots.filter((l) => !l.isNew && l.stock === 0 && isBlank(l.values));
     list.replaceChildren(...lots.filter((l) => !hidden.includes(l)).map(lotCard));
     if (!lots.length) {
@@ -156,11 +181,11 @@ function showForm(options, mode) {
   };
 
   const save = async () => {
-    if (hasPendingLot()) {
+    if (activeMode === "lot" && hasPendingLot()) {
       error.textContent = "Lô mới chưa được thêm. Bấm “Thêm lô này” hoặc xóa chữ trong ô lô mới.";
       return;
     }
-    const outcome = buildCount(product, { mode, lots, plain }, Date.now());
+    const outcome = buildCount(product, { mode, lots: activeLots(), plain }, Date.now());
     if ("error" in outcome) {
       error.textContent = outcome.error;
       return;
@@ -176,11 +201,9 @@ function showForm(options, mode) {
   };
   const saveButton = h("button.primary", { type: "button", onclick: save }, mode === "add" ? "Cộng thêm" : "Lưu");
 
-  // Stock without any lot means KiotViet does not track lots for this product.
-  const canAddLot = product.lots.length > 0 || (product.stock === 0 && !(mode === "add" && before?.qty));
   const subtitle = `${product.code} · ${{ first: "Đếm mới", add: "Cộng thêm vào số đã đếm", replace: "Đếm lại từ đầu" }[mode]}`;
-  dialog.replaceChildren(header(product, subtitle), list,
-    ...(canAddLot ? [newLotForm(product, (lot) => { lots.push(lot); render(); })] : []),
+  dialog.replaceChildren(header(product, subtitle), ...(modeSwitch ? [modeSwitch] : []), list,
+    ...(newLotSection ? [newLotSection] : []),
     h("footer.sheet-foot", {}, summary, error, saveButton));
   render();
 }

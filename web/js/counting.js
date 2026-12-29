@@ -1,6 +1,7 @@
 // Counting rules. A blank quantity is never silently saved as zero while the system still shows stock.
 /** @typedef {import("./types").Product} Product */
 /** @typedef {import("./types").Count} Count */
+/** @typedef {import("./types").CountMode} CountMode */
 /** @typedef {import("./types").Unit} Unit */
 /** @typedef {import("./types").Lot} Lot */
 /** @typedef {import("./types").FormInput} FormInput */
@@ -21,6 +22,11 @@ export function toBase(values, units) {
 
 /** @param {Count} count */
 export const totalOf = (count) => (count.qty === null ? count.lots.reduce((s, l) => s + l.qty, 0) : count.qty);
+
+/** Converts a lot-based count into a quantity-only count while keeping its total. @param {Count} count @returns {Count} */
+export function toQuantityCount(count) {
+  return { code: count.code, at: count.at, qty: totalOf(count), lots: [] };
+}
 
 /** @param {number} total @param {Unit[]} units */
 export function describeQuantity(total, units) {
@@ -65,15 +71,17 @@ export function buildCount(product, input, now) {
 /** Adds a second pass, for stock kept in more than one place. @param {Count} before @param {Count} extra @returns {Count} */
 export function mergeCounts(before, extra) {
   if (before.qty !== null && extra.qty !== null) return { ...extra, qty: before.qty + extra.qty };
-  if (before.qty) throw new Error("Lần trước đếm không theo lô. Hãy chọn Đếm lại.");
+  if (before.qty !== null) throw new Error("Lần trước đếm không theo lô. Hãy chọn Đếm lại.");
+  if (extra.qty !== null) throw new Error("Lần trước đếm theo lô. Hãy chọn Đếm lại.");
   const lots = new Map(before.lots.map((l) => [lotKey(l), l]));
   for (const l of extra.lots) lots.set(lotKey(l), { ...l, qty: l.qty + (lots.get(lotKey(l))?.qty ?? 0) });
   return { ...extra, lots: [...lots.values()] };
 }
 
-/** Records a product as sold out: every known lot becomes zero. @param {Product} p @param {number} now @returns {Count} */
-export function zeroCount(p, now) {
-  return { code: p.code, at: now, qty: p.lots.length ? null : 0, lots: p.lots.map(({ name, exp }) => ({ name, exp, qty: 0 })) };
+/** Records a product as sold out: zero total in qty mode, or every known lot set to zero in lot mode. @param {Product} p @param {number} now @param {CountMode} [countMode] @returns {Count} */
+export function zeroCount(p, now, countMode = "lot") {
+  if (countMode === "qty" || !p.lots.length) return { code: p.code, at: now, qty: 0, lots: [] };
+  return { code: p.code, at: now, qty: null, lots: p.lots.map(({ name, exp }) => ({ name, exp, qty: 0 })) };
 }
 
 /** @param {Product[]} products @param {Map<string, Count>} counts */
@@ -112,6 +120,7 @@ export function exportRows(products, counts) {
     if (lots.length > MAX_TESTED_LOTS) lots = lots.filter((l) => l.qty !== 0 || stock.get(lotKey(l)) !== 0);
     // A product whose only lots were new ones counted as zero still needs a quantity.
     const qty = count.qty ?? (lots.length ? null : 0);
-    return [{ code: p.code, qty, lots }];
+    const diff = totalOf(count) - p.stock;
+    return [{ code: p.code, qty, lots, diff }];
   });
 }

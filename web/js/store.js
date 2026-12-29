@@ -1,6 +1,7 @@
 // IndexedDB storage. Every write resolves only after the transaction has committed.
 /** @typedef {import("./types").Catalog} Catalog */
 /** @typedef {import("./types").Count} Count */
+/** @typedef {import("./types").CountMode} CountMode */
 /** @typedef {import("./types").Backup} Backup */
 
 /** @type {Promise<IDBDatabase> | null} */
@@ -54,9 +55,11 @@ const result = (request) =>
 
 export async function loadAll() {
   const tx = (await openDb()).transaction(["meta", "counts", "aliases"]);
-  const [catalog, sinceBackup, counts, aliasKeys, aliasCodes] = await Promise.all([
+  const [catalog, sinceBackup, countMode, hideZeroStock, counts, aliasKeys, aliasCodes] = await Promise.all([
     result(tx.objectStore("meta").get("catalog")),
     result(tx.objectStore("meta").get("sinceBackup")),
+    result(tx.objectStore("meta").get("countMode")),
+    result(tx.objectStore("meta").get("hideZeroStock")),
     result(tx.objectStore("counts").getAll()),
     result(tx.objectStore("aliases").getAllKeys()),
     result(tx.objectStore("aliases").getAll()),
@@ -64,6 +67,8 @@ export async function loadAll() {
   return {
     catalog: /** @type {Catalog | null} */ (catalog ?? null),
     sinceBackup: Number(sinceBackup ?? 0),
+    countMode: /** @type {CountMode} */ (countMode === "lot" ? "lot" : "qty"),
+    hideZeroStock: Boolean(hideZeroStock),
     counts: new Map(/** @type {Count[]} */ (counts).map((c) => [c.code, c])),
     aliases: /** @type {Record<string, string>} */ (Object.fromEntries(aliasKeys.map((k, i) => [String(k), aliasCodes[i]]))),
   };
@@ -73,6 +78,13 @@ export async function loadAll() {
 export const saveCount = (count, sinceBackup) =>
   write((store) => {
     store("counts").put(count, count.code);
+    store("meta").put(sinceBackup, "sinceBackup");
+  });
+
+/** @param {Count[]} counts @param {number} sinceBackup */
+export const saveCounts = (counts, sinceBackup) =>
+  write((store) => {
+    for (const count of counts) store("counts").put(count, count.code);
     store("meta").put(sinceBackup, "sinceBackup");
   });
 
@@ -93,6 +105,12 @@ export const setAlias = (id, code, sinceBackup) =>
 
 export const markBackedUp = () => write((store) => store("meta").put(0, "sinceBackup"));
 
+/** @param {CountMode} mode */
+export const setCountMode = (mode) => write((store) => store("meta").put(mode, "countMode"));
+
+/** @param {boolean} value */
+export const setHideZeroStock = (value) => write((store) => store("meta").put(value, "hideZeroStock"));
+
 /** Starts a new session: replaces the catalog and clears counts, but keeps assigned barcodes. @param {Catalog} catalog @param {number} sinceBackup */
 export const replaceCatalog = (catalog, sinceBackup) =>
   write((store) => {
@@ -108,6 +126,8 @@ export const restore = (backup) =>
     store("aliases").clear();
     store("meta").put(backup.catalog, "catalog");
     store("meta").put(0, "sinceBackup");
+    store("meta").put(backup.countMode === "lot" ? "lot" : "qty", "countMode");
+    store("meta").put(Boolean(backup.hideZeroStock), "hideZeroStock");
     for (const c of backup.counts) store("counts").put(c, c.code);
     for (const [id, code] of Object.entries(backup.aliases)) store("aliases").put(code, id);
   });
@@ -131,6 +151,8 @@ export function parseBackup(text) {
   }
   const isGood =
     isObject(data) && data.app === "kiem-ke" && data.version === 1 && isNumber(data.savedAt) &&
+    (data.countMode === undefined || data.countMode === "qty" || data.countMode === "lot") &&
+    (data.hideZeroStock === undefined || typeof data.hideZeroStock === "boolean") &&
     isObject(data.aliases) && Object.values(data.aliases).every(isText) &&
     isListOf(data.counts, (c) =>
       isText(c.code) && isNumber(c.at) && (c.qty === null || isNumber(c.qty)) &&

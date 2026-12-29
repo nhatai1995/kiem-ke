@@ -96,7 +96,7 @@ try {
   await page.setInputFiles("#welcome-file", { name: "san-pham.xlsx", mimeType: "", buffer: Buffer.from(sampleFile()) });
   await page.waitForSelector("#counting:not([hidden])");
 
-  // Scan a known product, enter mixed units.
+  // Scan a known product, enter mixed units in the default quantity-only mode.
   await page.click("#camera-start");
   await dialog.getByRole("heading", { name: "Thuốc Ho Mẫu" }).waitFor({ timeout: 15000 });
   // The camera is off while the form is open, so the phone stays cooler.
@@ -107,8 +107,8 @@ try {
     window.opened = 0;
     navigator.mediaDevices.getUserMedia = async (o) => (++window.opened === 1 ? document.createElement("canvas").captureStream(0) : open(o));
   });
-  await dialog.getByLabel("Lô MAU1, Hộp").fill("3");
-  await dialog.getByLabel("Lô MAU1, Viên").fill("5");
+  await dialog.getByLabel("Số lượng, Hộp").fill("3");
+  await dialog.getByLabel("Số lượng, Viên").fill("5");
   assert.match(await dialog.locator(".total").textContent(), /149 Viên.*lệch -43/);
   await shot("form");
   await save();
@@ -131,11 +131,12 @@ try {
   });
   assert.deepEqual(preview, { isFilled: true, isFullSize: true });
 
-  // The unknown barcode asks for a product and is remembered; that product has several lots.
+  // The unknown barcode asks for a product and is remembered; switch this product to lot mode.
   await page.locator("#assign-dialog[open]").waitFor({ timeout: 15000 });
   await page.fill("#assign-search", "siro");
   await page.locator("#assign-results button").click();
   await dialog.getByRole("heading", { name: "Siro Mẫu" }).waitFor();
+  await dialog.getByRole("button", { name: "Theo lô" }).click();
   await dialog.getByLabel("Lô B, Chai").fill("4");
   await save();
   assert.match(await dialog.locator(".error").textContent(), /Chưa nhập lô C/);
@@ -192,6 +193,13 @@ try {
   await page.getByText("Đã tắt camera cho đỡ nóng máy").waitFor({ timeout: 5000 });
   assert.equal(await page.locator("#camera-start").isVisible(), true);
 
+  // Filter out zero-stock products.
+  await page.fill("#search", "gac mau");
+  await page.locator("#results button", { hasText: "Gạc Mẫu" }).waitFor();
+  await page.check("#hide-zero-stock");
+  await page.getByText("Không tìm thấy sản phẩm").waitFor();
+  await page.click("#search-clear");
+
   // Search without accents, then count a second time and add.
   for (const [qty, before] of [["4", false], ["2", true]]) {
     await page.fill("#search", "bang dinh do");
@@ -208,33 +216,66 @@ try {
   await page.getByRole("button", { name: /^Lệch/ }).click();
   await shot("summary");
 
-  // Everything survives closing the app and losing the network.
+  // Toggle session-wide mode in File tab, then verify everything survives closing and going offline.
+  await page.click("#nav-files");
+  await page.locator('#tab-files [data-count-mode="lot"]').click();
+  await page.waitForFunction(() => new Promise((resolve) => {
+    const req = indexedDB.open("kiem-ke", 1);
+    req.onsuccess = () => {
+      const get = req.result.transaction("meta").objectStore("meta").get("countMode");
+      get.onsuccess = () => { req.result.close(); resolve(get.result === "lot"); };
+    };
+  }));
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.waitForFunction(() => navigator.serviceWorker.controller);
   await context.setOffline(true);
   await page.reload();
+  assert.equal(await page.isChecked("#hide-zero-stock"), true);
   await page.click("#nav-files");
+  assert.equal(await page.locator('#tab-files [data-count-mode="lot"]').getAttribute("aria-pressed"), "true");
   await shot("files");
   const rows = readSheet(await download("#export-button"));
-  assert.deepEqual(rows.slice(1).map((r) => r.filter((v) => v !== "")), [
-    ["P1", "MAU1", 47500, 149],
-    ["P2", "A", 47100, 0, "B", 47200, 4, "C", 47300, 1, "moi1", 47818, 2],
-    ["SP3", 6],
-    ["P7", ...[0, 1, 2, 3, 4, 5].flatMap((i) => [`L${i + 1}`, 47000 + i, 0])],
+  assert.equal(rows[0].at(-1), "Chênh lệch");
+  assert.deepEqual(rows.slice(1).map((r) => [r[0], r[1], r.slice(2, -1).filter((v) => v !== ""), r.at(-1)]), [
+    ["P1", 149, [], -43],
+    ["P2", "", ["A", 47100, 0, "B", 47200, 4, "C", 47300, 1, "moi1", 47818, 2], 0],
+    ["SP3", 6, [], -1],
+    ["P7", 0, [], -5],
   ]);
 
-  // Backup restores counts and assigned barcodes after a new session wiped them.
+  // Backup restores counts, assigned barcodes, mode, and zero-stock filter after a new session wiped counts.
   await page.evaluate(() => (window.fakeShare = true));
   await page.click("#backup-button");
   await page.getByRole("button", { name: "Gửi hoặc lưu file" }).click();
   await page.getByText("Mọi thứ đã sao lưu").waitFor();
   const saved = Buffer.from(await page.evaluate(() => window.shared));
+  assert.equal(JSON.parse(saved).countMode, "lot");
+  assert.equal(JSON.parse(saved).hideZeroStock, true);
+  await page.locator('#tab-files [data-count-mode="qty"]').click();
+  await page.click("#nav-count");
+  await page.uncheck("#hide-zero-stock");
+  await page.click("#nav-files");
   await page.setInputFiles("#catalog-file", { name: "moi.xlsx", mimeType: "", buffer: Buffer.from(sampleFile()) });
   await page.getByText("Đã đếm 0/4").waitFor();
   await page.click("#nav-files");
   await page.getByText("Mọi thứ đã sao lưu").waitFor({ timeout: 5000 });
   await page.setInputFiles("#restore-file", { name: "b.json", mimeType: "", buffer: saved });
   await page.getByRole("button", { name: "Đã đếm (4)" }).waitFor();
+  await page.click("#nav-files");
+  assert.equal(await page.locator('#tab-files [data-count-mode="lot"]').getAttribute("aria-pressed"), "true");
+  const convertBtn = page.locator("#convert-lots-button");
+  await convertBtn.waitFor({ state: "visible" });
+  assert.equal(await convertBtn.textContent(), "Chuyển 1 sản phẩm đã đếm theo lô sang chỉ theo số lượng");
+  await convertBtn.click();
+  await convertBtn.waitFor({ state: "hidden" });
+  assert.equal(await page.locator('#tab-files [data-count-mode="qty"]').getAttribute("aria-pressed"), "true");
+  await page.evaluate(() => (window.fakeShare = false));
+  const convertedRows = readSheet(await download("#export-button"));
+  assert.equal(convertedRows[0].length, 9);
+  assert.equal(convertedRows[0][8], "Chênh lệch");
+  assert.deepEqual(convertedRows.find((r) => r[0] === "P2"), ["P2", 7, "", "", "", "", "", "", 0]);
+  await page.click("#nav-count");
+  assert.equal(await page.isChecked("#hide-zero-stock"), true);
   assert.deepEqual(JSON.parse(saved).aliases, { 2000000000022: "P2" });
 
   // Assigned barcodes outlive a new product file, so the reminder must too.

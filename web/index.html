@@ -23,11 +23,22 @@
         <p>Trong Safari, bấm nút Chia sẻ, chọn "Thêm vào MH chính", rồi mở app từ màn hình chính. Dữ liệu trong Safari không chuyển sang app được.</p>
       </div>
       <p>Chọn file danh sách sản phẩm xuất từ KiotViet (.xlsx). File chỉ được lưu trên điện thoại này.</p>
+      <div class="field">
+        <strong>Chế độ kiểm kê</strong>
+        <div class="segments" role="group" aria-label="Chế độ kiểm kê">
+          <button type="button" data-count-mode="qty" aria-pressed="true">Chỉ theo số lượng</button>
+          <button type="button" data-count-mode="lot" aria-pressed="false">Theo lô</button>
+        </div>
+      </div>
       <label class="button primary">Chọn file sản phẩm<input id="welcome-file" type="file" accept=".xlsx"></label>
     </div>
     <div id="counting" hidden>
       <p id="progress-text"></p>
       <progress id="progress" aria-labelledby="progress-text"></progress>
+      <label class="toggle">
+        <input id="hide-zero-stock" type="checkbox">
+        <span id="hide-zero-label">Chỉ kiểm kê hàng có tồn kho (ẩn tồn = 0)</span>
+      </label>
       <div id="backup-reminder" class="notice" hidden>Đã đếm nhiều mà chưa sao lưu. <button id="backup-reminder-button" type="button" class="small">Sao lưu ngay</button></div>
       <div class="search">
         <input id="search" type="search" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search" placeholder="Tìm tên hoặc mã sản phẩm" aria-label="Tìm tên hoặc mã sản phẩm">
@@ -56,6 +67,15 @@
 
   <section id="tab-files" hidden>
     <h1>File dữ liệu</h1>
+    <h2>Chế độ kiểm kê</h2>
+    <p class="muted">Áp dụng mặc định khi mở sản phẩm. Bạn vẫn có thể đổi nhanh khi đang đếm từng sản phẩm.</p>
+    <div class="stack">
+      <div class="segments" role="group" aria-label="Chế độ kiểm kê mặc định">
+        <button type="button" data-count-mode="qty" aria-pressed="true">Chỉ theo số lượng</button>
+        <button type="button" data-count-mode="lot" aria-pressed="false">Theo lô</button>
+      </div>
+      <button id="convert-lots-button" type="button" hidden></button>
+    </div>
     <h2>Kết quả kiểm kho</h2>
     <p>Xuất file rồi nhập vào phiếu kiểm kho trên KiotViet. Xem kỹ phiếu trước khi bấm Hoàn thành.</p>
     <button id="export-button" type="button" class="primary">Xuất file KiotViet</button>
